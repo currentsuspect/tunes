@@ -1318,3 +1318,46 @@ describe("the lean manifest", () => {
   });
 });
 
+
+describe("same song, two encodings", () => {
+  const sha = (n: string) => n.repeat(64).slice(0, 64);
+  const nitrous = { artist: "Don Toliver", album: "NITROUS" };
+
+  it("lists one copy of a song held as both FLAC and MP3: the lossless one", () => {
+    // 7 Dec: every song on NITROUS showed twice, two 1s, two 2s...
+    const m = buildManifest([
+      probe({ sha: sha("b"), audioSha: "flac1", codec: "flac", bitrate: 1350000, durationMs: 187907, tags: { ...nitrous, title: "VOGUE", trackNumber: 2 } }),
+      probe({ sha: sha("a"), audioSha: "mp31", codec: "mp3", bitrate: 320000, durationMs: 187951, tags: { ...nitrous, title: "VOGUE", trackNumber: 2 } }),
+      probe({ sha: sha("c"), audioSha: "mp32", codec: "mp3", bitrate: 320000, durationMs: 203284, tags: { ...nitrous, title: "NEW LIFE", trackNumber: 4 } }),
+    ]);
+    expect(m.tracks.map((t) => t.title).sort()).toEqual(["NEW LIFE", "VOGUE"]);
+    const vogue = m.tracks.find((t) => t.title === "VOGUE")!;
+    expect(vogue.codec).toBe("flac");
+    // The MP3 is kept and pointed at, so a like or a play on it follows the song.
+    expect(vogue.dupeShas).toEqual([sha("a")]);
+  });
+
+  it("case in the title does not split a song", () => {
+    const m = buildManifest([
+      probe({ sha: sha("a"), audioSha: "x1", codec: "flac", durationMs: 190827, tags: { ...nitrous, title: "Are You in Love?", trackNumber: 6 } }),
+      probe({ sha: sha("b"), audioSha: "x2", codec: "mp3", bitrate: 320000, durationMs: 190827, tags: { ...nitrous, title: "Are You In Love?", trackNumber: 6 } }),
+    ]);
+    expect(m.tracks).toHaveLength(1);
+  });
+
+  it("different lengths stay apart (an extended mix, a clean edit)", () => {
+    const m = buildManifest([
+      probe({ sha: sha("a"), audioSha: "y1", codec: "flac", durationMs: 160000, tags: { ...nitrous, title: "MSG", trackNumber: 5 } }),
+      probe({ sha: sha("b"), audioSha: "y2", codec: "mp3", durationMs: 171000, tags: { ...nitrous, title: "MSG", trackNumber: 5 } }),
+    ]);
+    expect(m.tracks).toHaveLength(2);
+  });
+
+  it("no track number, no merge: a title alone is not enough", () => {
+    const m = buildManifest([
+      probe({ sha: sha("a"), audioSha: "z1", codec: "flac", durationMs: 160000, tags: { ...nitrous, title: "Intro" } }),
+      probe({ sha: sha("b"), audioSha: "z2", codec: "mp3", durationMs: 160000, tags: { ...nitrous, title: "Intro" } }),
+    ]);
+    expect(m.tracks).toHaveLength(2);
+  });
+});
