@@ -85,6 +85,10 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates material.dart/cupertino.dart for their own
+          # packages, and analyze runs with --fatal-infos (104 infos, 7 Dec).
+          # Move the imports, then bump this.
+          flutter-version: "3.47.1"
           cache: true
 
       - name: Install dependencies
@@ -209,6 +213,10 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: 3.50 deprecates material.dart/cupertino.dart for their own
+          # packages, and analyze runs with --fatal-infos (104 infos, 7 Dec).
+          # Move the imports, then bump this.
+          flutter-version: "3.47.1"
           cache: true
 
       - name: Install dependencies
