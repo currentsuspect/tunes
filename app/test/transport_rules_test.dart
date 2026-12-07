@@ -141,4 +141,48 @@ void main() {
       );
     });
   });
+
+  group('automatic resume (owner, 7 Dec: "I keep pausing, it\'s playing")', () {
+    test('a retry or a returned connection plays only if the listener had not paused', () {
+      expect(autoResumePlays(listenerPaused: false), isTrue);
+      expect(autoResumePlays(listenerPaused: true), isFalse);
+    });
+
+    test('a dropped stream resumes where it was heard, not from the top', () {
+      // mpv reports 0:00 as the stream drops, before the retry reads it.
+      expect(
+        resumePoint(
+          reported: Duration.zero,
+          sha: 'a',
+          lastHeardSha: 'a',
+          lastHeardAt: const Duration(seconds: 95),
+        ),
+        const Duration(seconds: 95),
+      );
+    });
+
+    test('a position that is really there wins', () {
+      expect(
+        resumePoint(
+          reported: const Duration(seconds: 40),
+          sha: 'a',
+          lastHeardSha: 'a',
+          lastHeardAt: const Duration(seconds: 95),
+        ),
+        const Duration(seconds: 40),
+      );
+    });
+
+    test('another song\'s position is never borrowed', () {
+      expect(
+        resumePoint(
+          reported: Duration.zero,
+          sha: 'b',
+          lastHeardSha: 'a',
+          lastHeardAt: const Duration(seconds: 95),
+        ),
+        Duration.zero,
+      );
+    });
+  });
 }

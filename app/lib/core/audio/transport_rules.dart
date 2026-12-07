@@ -67,3 +67,29 @@ PreviousAction previousActionFor({
   // doing nothing at all.
   return PreviousAction.restart;
 }
+
+/// Whether a resume the player starts by itself (a failed stream retried, the
+/// connection coming back, the EQ dropped) should make sound.
+///
+/// Only if the listener had not paused. The engine's own "playing" flag cannot
+/// tell: a stream that drops reads as paused too, so the retry paths used to
+/// play regardless, and a deliberate pause kept being undone (7 Dec).
+bool autoResumePlays({required bool listenerPaused}) => !listenerPaused;
+
+/// Where a dropped song picks up again.
+///
+/// mpv reports 0:00 as a stream drops, before the retry reads the position,
+/// so the song restarted from the top. The last position heard in that same
+/// song stands in when the reported one is at the very start.
+Duration resumePoint({
+  required Duration reported,
+  required String? sha,
+  required String? lastHeardSha,
+  required Duration lastHeardAt,
+}) {
+  if (reported > const Duration(seconds: 2)) return reported;
+  if (sha != null && sha == lastHeardSha && lastHeardAt > reported) {
+    return lastHeardAt;
+  }
+  return reported;
+}

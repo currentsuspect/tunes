@@ -338,6 +338,16 @@ class MediaKitTunePlayer extends TunePlayer {
   List<ManifestTrack> _queue = const [];
   int _index = -1;
   bool _playing = false;
+
+  /// The listener paused (button, notification, headset) and has not pressed
+  /// play since. Automatic resumes keep to it (transport_rules
+  /// autoResumePlays); the engine's own state reads paused after a drop too.
+  bool _listenerPaused = false;
+
+  /// The last position heard in a song, kept apart from [_position], which
+  /// reads 0:00 as a stream drops (transport_rules resumePoint).
+  String? _lastHeardSha;
+  Duration _lastHeardAt = Duration.zero;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   Duration _lastNotifiedPosition = Duration.zero;
@@ -458,6 +468,7 @@ class MediaKitTunePlayer extends TunePlayer {
   @override
   void playQueue(List<ManifestTrack> tracks, int startIndex) {
     _heldForNetwork = false;
+    _listenerPaused = false;
     _heardWhen = null;
     _anchor.clear();
     if (tracks.isEmpty) return;
@@ -605,8 +616,10 @@ class MediaKitTunePlayer extends TunePlayer {
     if (player == null) return;
     _claimLive();
     if (_playing) {
+      _listenerPaused = true;
       player.pause();
     } else {
+      _listenerPaused = false;
       player.play();
     }
   }
@@ -617,6 +630,7 @@ class MediaKitTunePlayer extends TunePlayer {
     if (player == null) return;
     if (_queue.isEmpty) return;
     _claimLive();
+    _listenerPaused = false;
     if (_heldForNetwork) {
       // Tried again by hand: reopen where it stopped. Still offline, it
       // fails and holds again.
@@ -642,6 +656,7 @@ class MediaKitTunePlayer extends TunePlayer {
   void pause() {
     if (_queue.isEmpty) return;
     _claimLive();
+    _listenerPaused = true;
     _player?.pause();
   }
 
@@ -671,6 +686,7 @@ class MediaKitTunePlayer extends TunePlayer {
   @override
   void next() {
     _heldForNetwork = false;
+    _listenerPaused = false;
     _heardWhen = null;
     _anchor.clear();
     final player = _player;
@@ -770,6 +786,7 @@ class MediaKitTunePlayer extends TunePlayer {
   @override
   void previous() {
     _heldForNetwork = false;
+    _listenerPaused = false;
     _heardWhen = null;
     _anchor.clear();
     final player = _player;
@@ -811,6 +828,7 @@ class MediaKitTunePlayer extends TunePlayer {
   @override
   void playAt(int index) {
     _heldForNetwork = false;
+    _listenerPaused = false;
     _heardWhen = null;
     _anchor.clear();
     final player = _player;
@@ -1106,6 +1124,12 @@ class MediaKitTunePlayer extends TunePlayer {
         if (_heldForNetwork) return;
         if (_swallowStaleRestoreReport(player, p)) return;
         _position = p;
+        if (p > const Duration(seconds: 1) &&
+            _index >= 0 &&
+            _index < _queue.length) {
+          _lastHeardSha = _queue[_index].sha;
+          _lastHeardAt = p;
+        }
         if (_playing &&
             p > Duration.zero &&
             _index >= 0 &&
@@ -1198,8 +1222,13 @@ class MediaKitTunePlayer extends TunePlayer {
 
   Future<void> _onStreamFailed(Player player) async {
     var index = _index;
-    var from = _position;
     final sha = _queue[index].sha;
+    var from = resumePoint(
+      reported: _position,
+      sha: sha,
+      lastHeardSha: _lastHeardSha,
+      lastHeardAt: _lastHeardAt,
+    );
     var resolved = [for (final t in _queue) trackUriFor(t)];
     // The song's bytes are on the phone now: play those, from the same spot,
     // instead of asking the server again.
@@ -1290,16 +1319,25 @@ class MediaKitTunePlayer extends TunePlayer {
     if (_queue[index].sha != sha) return;
     // Pick up where it dropped: starting the song over, up to three times,
     // read as the track repeating before it was skipped.
-    await _reopenHere(player, _retryFrom, play: true);
+    await _reopenHere(
+      player,
+      _retryFrom,
+      play: autoResumePlays(listenerPaused: _listenerPaused),
+    );
   }
 
-  /// Puts the listener on [index] at [at] and plays it from its best address.
+  /// Puts the listener on [index] at [at] and plays it from its best address
+  /// (paused there, if the listener had paused).
   Future<void> _resumeAt(Player player, int index, Duration at) async {
     _clearPendingSeek();
     _index = index;
     _position = at;
     notifyListeners();
-    await _reopenHere(player, at, play: true);
+    await _reopenHere(
+      player,
+      at,
+      play: autoResumePlays(listenerPaused: _listenerPaused),
+    );
   }
 
   void _holdForNetwork(Player player, int index, Duration at) {
@@ -1316,9 +1354,14 @@ class MediaKitTunePlayer extends TunePlayer {
   void networkReturned() {
     final player = _player;
     if (!_heldForNetwork || player == null) return;
-    DiagLog.log('player: connection back, resuming');
     _heldForNetwork = false;
-    unawaited(_reopenHere(player, _position, play: true));
+    final play = autoResumePlays(listenerPaused: _listenerPaused);
+    DiagLog.log(
+      play
+          ? 'player: connection back, resuming'
+          : 'player: connection back, staying paused',
+    );
+    unawaited(_reopenHere(player, _position, play: play));
   }
 
   @override
