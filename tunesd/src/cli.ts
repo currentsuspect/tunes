@@ -1624,13 +1624,16 @@ async function main(): Promise<void> {
     const archiveChat = Number(process.env["TUNESD_ARCHIVE_CHAT"] ?? channels[0]?.id ?? NaN);
     const cacheMax = Number(process.env["TUNESD_CACHE_MAX_BYTES"] ?? NaN);
     let archiveRunning = false;
+    // Songs Telegram would not take as audio (archiveAll fills it): left out
+    // until the next restart, not uploaded and deleted again every hour.
+    const archiveRejected = new Set<string>();
     const archiveAndPrune = async (): Promise<void> => {
       if (archiveRunning) return;
       archiveRunning = true;
       try {
         if (Number.isFinite(archiveChat) && channelIds.includes(String(archiveChat))) {
           const live = liveShas(state, channelIds);
-          const redundant = new Set(Object.keys((await loadReplacements(replacementsFile)).redundant));
+          const redundant = new Set([...Object.keys((await loadReplacements(replacementsFile)).redundant), ...archiveRejected]);
           const todo = needsArchive(
             await store.listObjects(),
             live,
@@ -1653,6 +1656,7 @@ async function main(): Promise<void> {
                 },
                 log,
                 sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+                rejected: archiveRejected,
               },
               todo,
               { max: 40, pauseMs: 20_000 },
