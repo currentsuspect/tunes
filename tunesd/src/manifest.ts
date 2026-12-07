@@ -341,6 +341,27 @@ function releaseArtSha_(
   return base === album.trim() ? null : (byKey.get(releaseArtKey(act, base)) ?? null);
 }
 
+/** How far apart two copies' lengths may be and still be one song. */
+const SAME_SONG_MS = 2000;
+
+const LOSSLESS = new Set(["flac", "alac", "wavpack", "ape", "tta"]);
+
+function isLossless(codec: string | null): boolean {
+  const c = (codec ?? "").toLowerCase();
+  return LOSSLESS.has(c) || c.startsWith("pcm_");
+}
+
+/** Orders two copies of one song, the one to list first. */
+function betterCopy(a: ManifestTrack, b: ManifestTrack): number {
+  const la = isLossless(a.codec) ? 1 : 0;
+  const lb = isLossless(b.codec) ? 1 : 0;
+  if (la !== lb) return lb - la;
+  const ba = a.bitrate ?? 0;
+  const bb = b.bitrate ?? 0;
+  if (ba !== bb) return bb - ba;
+  return a.sha < b.sha ? -1 : a.sha > b.sha ? 1 : 0;
+}
+
 export function buildManifest(
   probes: ProbeResult[],
   metaBySha: Map<string, TrackMeta> = new Map(),
@@ -547,6 +568,38 @@ export function buildManifest(
     const canonical = ordered[0]!;
     canonical.dupeShas = ordered.slice(1).map((c) => c.sha);
     for (const other of ordered.slice(1)) supersededBy.set(other.sha, canonical.sha);
+  }
+  // The same song in two encodings (7 Dec: NITROUS held as FLAC and as MP3
+  // showed every song twice). Different audio bytes, so the pass above cannot
+  // see it; the release, disc, track number and title can, with the lengths
+  // within two seconds of each other (an extended mix or an edit stays
+  // apart). No track number, no merge: a title alone is not enough; nor is a
+  // title the file does not state itself. The best
+  // copy is listed -- lossless first, then the higher bitrate, then the lower
+  // sha -- and the others become its dupeShas, kept and pointed at like any
+  // duplicate.
+  const bySong = new Map<string, ManifestTrack[]>();
+  for (const t of tracks) {
+    if (supersededBy.has(t.sha) || t.releaseId == null || t.trackNumber == null) continue;
+    if (!t.embeddedTitle) continue; // a title made up from a file name proves nothing
+    const key = [t.releaseId, t.discNumber ?? 1, t.trackNumber, sameTitle(t.title)].join("\u0000");
+    const list = bySong.get(key) ?? [];
+    list.push(t);
+    bySong.set(key, list);
+  }
+  for (const copies of bySong.values()) {
+    if (copies.length < 2) continue;
+    const ranked = [...copies].sort(betterCopy);
+    const best = ranked[0]!;
+    for (const other of ranked.slice(1)) {
+      if (best.durationMs == null || other.durationMs == null) continue;
+      if (Math.abs(best.durationMs - other.durationMs) > SAME_SONG_MS) continue;
+      supersededBy.set(other.sha, best.sha);
+      for (const s2 of [other.sha, ...other.dupeShas]) {
+        if (!best.dupeShas.includes(s2)) best.dupeShas.push(s2);
+      }
+      best.dupeShas.sort();
+    }
   }
   const canonicalTracks =
     supersededBy.size === 0 ? tracks : tracks.filter((t) => !supersededBy.has(t.sha));
