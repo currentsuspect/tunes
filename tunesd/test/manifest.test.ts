@@ -1361,3 +1361,29 @@ describe("same song, two encodings", () => {
     expect(m.tracks).toHaveLength(2);
   });
 });
+
+describe("a file replaced by another copy", () => {
+  const sha = (n: string) => n.repeat(64).slice(0, 64);
+
+  it("stays hidden though it is still held here, and points at its replacement", () => {
+    // 7 Dec: two WAVs replaced by FLACs (replacements.redundant) came back as
+    // "unknown artist - untitled": still held, so the held-object fallback
+    // listed them as files it knew nothing about.
+    const flac = probe({ sha: sha("b"), codec: "flac", tags: { title: "Velvet (Inst)", artist: "Rema" } });
+    const m = buildManifest(
+      [flac],
+      new Map(), new Map(),
+      [{ sha: sha("a"), size: 30 }, { sha: sha("b"), size: 18 }],
+      [], new Map(), new Map(), new Map(), new Map(), new Map(),
+      [probe({ sha: sha("a"), codec: "pcm_s16le", tags: { title: "Velvet (Inst)", artist: "Rema" } })],
+      new Map([[sha("a"), sha("b")]]),
+    );
+    expect(m.tracks.map((t) => t.sha)).toEqual([sha("b")]);
+    expect(m.tracks[0]?.dupeShas).toEqual([sha("a")]);
+  });
+
+  it("a held file nobody replaced, with no probe, is still listed", () => {
+    const m = buildManifest([], new Map(), new Map(), [{ sha: sha("c"), size: 5 }]);
+    expect(m.tracks.map((t) => t.sha)).toEqual([sha("c")]);
+  });
+});

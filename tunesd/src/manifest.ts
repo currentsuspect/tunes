@@ -378,6 +378,9 @@ export function buildManifest(
 ): ManifestV4 {
   const probeFor = new Map(probes.map((p) => [p.sha, p]));
   for (const obj of objects) {
+    // A held file another copy replaces (replacements.json) was left out on
+    // purpose; listing it here as an untitled stranger undid that (7 Dec).
+    if (replacedBy.has(obj.sha)) continue;
     if (!probeFor.has(obj.sha)) {
       probeFor.set(obj.sha, {
         sha: obj.sha,
