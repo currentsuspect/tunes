@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import type { Log } from "../logger.js";
-import { PermanentError, RetryableError, SourceGoneError } from "./ports.js";
+import { PermanentError, RetryableError, SourceGoneError, UploadRejectedError } from "./ports.js";
 import { TelegramClient, Api } from "teleproto";
 import { StringSession } from "teleproto/sessions/index.js";
 import { NewMessage } from "teleproto/events/index.js";
@@ -329,7 +329,7 @@ export class MtprotoClient {
       if (!doc) {
         // Not playable as audio: take it down again so no stray copy is left.
         await client.deleteMessages(peer, [sent.id], { revoke: true }).catch(() => undefined);
-        throw new Error("upload did not come back as an audio document");
+        throw new UploadRejectedError("upload did not come back as an audio document");
       }
       return { messageId: sent.id, size: Number(doc.size) };
     } catch (e) {

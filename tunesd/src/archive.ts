@@ -16,6 +16,7 @@ import { stat } from "node:fs/promises";
 
 import type { State } from "./state.js";
 import type { ObjectStore } from "./store.js";
+import { UploadRejectedError } from "./telegram/ports.js";
 
 /** In every archive upload's caption. The scanner skips such messages: the
  * archiver records them itself, and a scan woken by the post would otherwise
@@ -104,6 +105,9 @@ export interface ArchiveDeps {
   meta: (sha: string) => TrackMeta | undefined;
   log: { info: (o: Record<string, unknown>) => void; warn: (o: Record<string, unknown>) => void };
   sleep: (ms: number) => Promise<void>;
+  /** Songs Telegram would not take as audio, filled in as they happen; the
+   * caller leaves them out of later passes instead of re-uploading each hour. */
+  rejected?: Set<string>;
 }
 
 /** A filename Telegram and people can read: "Artist - Title.flac". */
@@ -117,8 +121,10 @@ export function fileNameFor(sha: string, m: TrackMeta | undefined): string {
 /**
  * Uploads [candidates] one at a time, paced, recording each as seen in the
  * archive channel the moment Telegram confirms it. A size mismatch is
- * treated as a failed upload and not recorded. Stops at the first transport
- * error: the next pass carries on where this one stopped.
+ * treated as a failed upload and not recorded. A song Telegram will not take
+ * as audio is skipped and remembered in deps.rejected; any other error (a
+ * transport error, a flood wait) stops the pass, and the next pass carries on
+ * where this one stopped.
  */
 export async function archiveAll(
   deps: ArchiveDeps,
@@ -159,6 +165,12 @@ export async function archiveAll(
       }
     } catch (e) {
       failed += 1;
+      if (e instanceof UploadRejectedError) {
+        deps.rejected?.add(c.sha);
+        deps.log.warn({ event: "ARCHIVE_REJECTED", sha: c.sha, file: fileName, err: e.message });
+        await deps.sleep(opts.pauseMs);
+        continue;
+      }
       deps.log.warn({ event: "ARCHIVE_FAILED", sha: c.sha, err: String((e as Error).message ?? e) });
       break;
     }

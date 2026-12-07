@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { archiveAll, evictable, fileNameFor, needsArchive } from "../src/archive.js";
 import { State } from "../src/state.js";
+import { UploadRejectedError } from "../src/telegram/ports.js";
 import { ObjectStore } from "../src/store.js";
 
 let dir: string;
@@ -155,6 +156,45 @@ describe("archive: songs only here go up to Telegram", () => {
     );
     expect(calls).toBe(1);
     expect(r.uploaded).toBe(0);
+  });
+
+  it("a song Telegram will not take as audio is skipped, not a reason to stop", async () => {
+    // 7 Dec: one WAV came back as a plain document on every pass, the pass
+    // stopped there, and the 67 songs behind it never went up.
+    const bad = await put("w".repeat(10), 1);
+    const good = await put("g".repeat(10), 1);
+    const rejected = new Set<string>();
+    const tried: number[] = [];
+    let n = 0;
+    const r = await archiveAll(
+      {
+        store,
+        state,
+        archiveChat: Number(CH),
+        tg: {
+          uploadAudio: async () => {
+            const call = n++;
+            tried.push(call);
+            if (call === 0) throw new UploadRejectedError("upload did not come back as an audio document");
+            return { messageId: 20, size: 10 };
+          },
+        },
+        meta: () => undefined,
+        log: { info: () => {}, warn: () => {} },
+        sleep: async () => {},
+        rejected,
+      },
+      [
+        { sha: bad, size: 10 },
+        { sha: good, size: 10 },
+      ],
+      { max: 10, pauseMs: 0 },
+    );
+    expect(tried).toEqual([0, 1]);
+    expect(r).toEqual({ uploaded: 1, failed: 1, bytes: 10 });
+    expect(state.seenSha(CH, 20)).toBe(good);
+    // Remembered, so the next pass does not upload and delete it again.
+    expect([...rejected]).toEqual([bad]);
   });
 
   it("names files people can read", () => {
