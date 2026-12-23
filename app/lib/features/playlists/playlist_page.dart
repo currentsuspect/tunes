@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/audio/tune_player.dart';
@@ -65,6 +68,41 @@ class _PlaylistPageState extends State<PlaylistPage> {
     super.initState();
     _bySha = {for (final t in widget.tracks) t.sha: t};
     _load();
+    widget.store.addListener(_onStore);
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStore);
+    super.dispose();
+  }
+
+  /// This list changed somewhere else: another device, or a song's own menu.
+  /// Rows are taken out by where they are, so a page left as it was removed
+  /// the wrong song.
+  Future<void> _onStore() async {
+    if (_ownEdits > 0) return;
+    final asked = ++_asked;
+    final shas = await widget.store.itemsOf(widget.summary.id);
+    if (!mounted || asked != _asked || _ownEdits > 0 || !_loaded) return;
+    if (listEquals(shas, [for (final e in _entries) e.sha])) return;
+    setState(() => _entries = [for (final s in shas) _Entry(s, _nextId++)]);
+  }
+
+  int _asked = 0;
+
+  /// Edits made here and still being saved: the rows already show them, and
+  /// the saved list is a step behind until the last is in.
+  int _ownEdits = 0;
+
+  Future<void> _edit(Future<void> Function() save) async {
+    _ownEdits += 1;
+    try {
+      await save();
+    } finally {
+      _ownEdits -= 1;
+      if (mounted) unawaited(_onStore());
+    }
   }
 
   @override
@@ -188,7 +226,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
     if (at < 0) return;
     final title = _bySha[entry.sha]?.title ?? 'Track';
     setState(() => _entries.removeAt(at));
-    await widget.store.removeAt(widget.summary.id, at);
+    await _edit(() => widget.store.removeAt(widget.summary.id, at));
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.clearSnackBars();
@@ -212,7 +250,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
   Future<void> _move(int from, int to) async {
     if (from == to || from < 0 || from >= _entries.length) return;
     setState(() => _entries.insert(to, _entries.removeAt(from)));
-    await widget.store.move(widget.summary.id, from, to);
+    await _edit(() => widget.store.move(widget.summary.id, from, to));
   }
 
   /// "9 h 12 min" or "47 min": enough to know what you are about to commit to.
@@ -350,7 +388,14 @@ class _PlaylistPageState extends State<PlaylistPage> {
                                       ? null
                                       : () => widget.player.playQueue(
                                           playable,
-                                          playable.indexOf(track),
+                                          // By place: the same song can be
+                                          // in a list twice.
+                                          _entries
+                                              .take(i)
+                                              .where(
+                                                (e) => _bySha[e.sha] != null,
+                                              )
+                                              .length,
                                         ),
                                 ),
                               );

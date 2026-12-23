@@ -703,6 +703,7 @@ class _TunesAppState extends State<TunesApp> {
       client: widget.client,
       store: widget.store,
       artStore: widget.artStore,
+      pendingFile: File('${widget.store.dir.path}/downloads-pending.json'),
     )..onSaved = (_) => widget.player.refreshSources();
   }
 
@@ -1428,6 +1429,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   void _onReachability() {
     final offline = widget.reachability.offline;
+    _downloads.online = !offline;
     if (_wasOffline && !offline) {
       _reload();
     }
@@ -1664,11 +1666,23 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // is waiting on.
     unawaited(widget.auth.accessToken());
     await _hydrateFromStore();
+    _resumeDownloads();
     _openBookmark();
     if (mounted) await _sync();
     // Last, and not awaited by anything. The library is what the app is for;
     // an update notice is worth exactly as much attention as is left over.
     if (mounted) unawaited(_updates.check());
+  }
+
+  /// Downloads the app was closed in the middle of.
+  void _resumeDownloads() {
+    final songs = {
+      for (final t in _manifest?.tracks ?? const <ManifestTrack>[]) t.sha: t,
+    };
+    if (songs.isEmpty) return;
+    _downloads.restore(
+      (sha) => songs[sha] == null ? null : (artSha: songs[sha]!.artSha),
+    );
   }
 
   /// Where the last launch left off, when the library on the phone is still

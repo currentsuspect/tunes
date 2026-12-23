@@ -182,6 +182,31 @@ void main() {
     expect(await store.itemsOf(id), ['sha0', 'sha1']);
   });
 
+  testWidgets('a change made elsewhere shows, and a swipe then removes the '
+      'right song', (tester) async {
+    await store.addAll(id, ['sha0', 'sha1', 'sha2']);
+    await pump(tester);
+
+    // Another device took the first song out.
+    await store.removeAt(id, 0);
+    await tester.pumpAndSettle();
+    expect(find.text('Song 0'), findsNothing);
+
+    await tester.drag(find.text('Song 1'), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(await store.itemsOf(id), ['sha2']);
+  });
+
+  testWidgets('tapping the second copy of a song plays from there', (
+    tester,
+  ) async {
+    await store.addAll(id, ['sha0', 'sha1', 'sha0', 'sha2']);
+    await pump(tester);
+    await tester.tap(find.text('Song 0').last);
+    await tester.pump();
+    expect(player.index, 2);
+  });
+
   testWidgets('a track that left the library is kept and says so', (
     tester,
   ) async {

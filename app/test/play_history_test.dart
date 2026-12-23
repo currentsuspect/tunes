@@ -190,6 +190,34 @@ void main() {
     expect(rows.single.completed, isTrue);
   });
 
+  test('a song on repeat counts every time through', () async {
+    player.loadTrack(_track('r', durationMs: 60000));
+    for (var i = 0; i < 3; i++) {
+      player.seekTo(Duration.zero);
+      player.listenFor(const Duration(seconds: 60));
+    }
+    history.flush();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(await history.playCounts(), {'r': 3});
+  });
+
+  test('locking the phone mid-song does not cut the listen in two', () async {
+    player.loadTrack(_track('l', durationMs: 100000));
+    player.listenFor(const Duration(seconds: 60));
+    history.flush();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect((await events()).single.listenedMs, closeTo(60000, 1000));
+
+    player.listenFor(const Duration(seconds: 40));
+    player.loadTrack(_track('next'));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final row = (await events()).single;
+    expect(row.listenedMs, closeTo(100000, 1000));
+    expect(row.completed, isTrue);
+    expect(await history.skipCounts(), isEmpty);
+  });
+
   /// Plays [sha] through [times] times, settling each one.
   Future<void> playThrough(String sha, int times) async {
     for (var i = 0; i < times; i++) {

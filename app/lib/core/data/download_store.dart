@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'index_file.dart';
+
 class DownloadStore extends ChangeNotifier {
   DownloadStore(this.dir);
 
@@ -10,7 +12,8 @@ class DownloadStore extends ChangeNotifier {
 
   Map<String, String> _bySha = {};
 
-  File get _indexFile => File('${dir.path}/downloads.json');
+  late final File _indexFile = File('${dir.path}/downloads.json');
+  late final IndexFile _index = IndexFile(_indexFile);
 
   bool contains(String sha) => _bySha.containsKey(sha);
 
@@ -55,10 +58,5 @@ class DownloadStore extends ChangeNotifier {
 
   String newPathFor(String sha) => '${dir.path}/$sha';
 
-  Future<void> _persist() async {
-    try {
-      await dir.create(recursive: true);
-      await _indexFile.writeAsString(jsonEncode({'files': _bySha}));
-    } catch (_) {}
-  }
+  Future<void> _persist() => _index.write(jsonEncode({'files': _bySha}));
 }

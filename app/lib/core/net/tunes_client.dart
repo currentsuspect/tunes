@@ -168,6 +168,9 @@ class TunesClient {
     }
   }
 
+  /// How long a download may go without a byte before it is given up on.
+  static Duration downloadStall = const Duration(seconds: 45);
+
   Future<void> downloadTrack(
     String sha,
     String path, {
@@ -185,10 +188,15 @@ class TunesClient {
       final total =
           int.tryParse(res.headers.value('content-length') ?? '') ?? 0;
       await File(path).parent.create(recursive: true);
-      final sink = File(path).openWrite();
+      // Under another name until it is whole, so the file by the song's own
+      // name is always the song.
+      final part = File('$path.part');
+      final sink = part.openWrite();
       var received = 0;
       try {
-        await for (final chunk in res) {
+        // A connection that died without saying so (Wi-Fi to mobile data)
+        // sends nothing and never ends: the song stood still for good.
+        await for (final chunk in res.timeout(downloadStall)) {
           if (cancel != null && cancel.isCancelled) {
             throw const DownloadCancelled();
           }
@@ -200,12 +208,16 @@ class TunesClient {
       } finally {
         await sink.close();
       }
-    } on DownloadCancelled {
-      await _discardPartial(path);
-      rethrow;
+      if (total > 0 && received != total) {
+        throw TunesFetchException('download ended at $received of $total');
+      }
+      await part.rename(path);
     } on SocketException catch (e) {
-      await _discardPartial(path);
+      await _discardPartial('$path.part');
       throw TunesFetchException('download failed: ${e.message}');
+    } catch (_) {
+      await _discardPartial('$path.part');
+      rethrow;
     } finally {
       client.close(force: true);
     }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -57,7 +58,10 @@ void main() {
   final artistsOpened = <String>[];
   final played = <List<String>>[];
 
-  Future<void> pump(WidgetTester tester) async {
+  Future<void> pump(
+    WidgetTester tester, {
+    Future<SearchResults> Function(String)? search,
+  }) async {
     final player = FakeTunePlayer();
     await tester.pumpWidget(
       MaterialApp(
@@ -74,8 +78,10 @@ void main() {
             artUrlFor: (s) => 'http://test/art/$s',
             plays: const {'s3': 9, 's2': 2},
             onArtistTap: artistsOpened.add,
-            searchOverride: (_) async =>
-                const SearchResults(tracks: [], releases: [], artists: []),
+            searchOverride:
+                search ??
+                (_) async =>
+                    const SearchResults(tracks: [], releases: [], artists: []),
           ),
         ),
       ),
@@ -107,6 +113,35 @@ void main() {
     await tester.pump();
     // Their own songs, most played first.
     expect(played.last, ['s3', 's2', 's1']);
+  });
+
+  testWidgets('what the box found for one name leaves with that name', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      search: (q) => q == 'travis'
+          ? Future.value(
+              const SearchResults(
+                tracks: [],
+                releases: [],
+                artists: [
+                  ManifestArtist(name: 'Travis Elsewhere', artSha: null),
+                ],
+              ),
+            )
+          // Slow, or lost with the signal.
+          : Completer<SearchResults>().future,
+    );
+    await type(tester, 'travis');
+    await tester.tap(find.textContaining('Artists ').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Travis Elsewhere'), findsWidgets);
+    await type(tester, 'halo');
+    expect(find.text('Travis Elsewhere'), findsNothing);
+    await tester.tap(find.text('Songs 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Halo'), findsWidgets);
   });
 
   testWidgets('a year and a name read as chips, and a chip taps off', (
