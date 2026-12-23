@@ -659,6 +659,38 @@ void main() {
     expect(since, DateTime.utc(2026, 8, 31));
   });
 
+  testWidgets('opening the app again asks what changed, not for the lot', (
+    tester,
+  ) async {
+    var lists = 0;
+    final client = _FakeClient(
+      () async {
+        lists++;
+        final m = _manifestOf(_library());
+        return TunesManifest(
+          tracks: m.tracks,
+          releases: m.releases,
+          artists: m.artists,
+          generatedAt: DateTime.utc(2026, 8, 31),
+          integrity: 'same',
+        );
+      },
+      onChanges: (_) async => ChangesResponse(
+        generatedAt: null,
+        integrity: 'same',
+        addedShas: const [],
+      ),
+    );
+    await pumpApp(tester, client, FakeTunePlayer());
+    expect(lists, 1);
+
+    await tester.pumpWidget(const SizedBox());
+    await pumpApp(tester, client, FakeTunePlayer());
+    expect(lists, 1);
+    expect(client.changesCalls, [DateTime.utc(2026, 8, 31)]);
+    expect(find.text('2 tracks · 1 artist · 2 releases'), findsOneWidget);
+  });
+
   testWidgets('a stale manifest does not retire the tracks it is missing', (
     tester,
   ) async {

@@ -48,6 +48,7 @@ import 'core/sync/sync_domains.dart';
 import 'core/sync/sync_engine.dart';
 import 'features/sync/continue_card.dart';
 import 'core/data/manifest_store.dart';
+import 'core/data/sync_bookmark_file.dart';
 import 'core/data/play_history.dart';
 import 'core/data/playlist_store.dart';
 import 'core/data/queue_store.dart';
@@ -78,6 +79,7 @@ import 'domain/collection_gaps.dart';
 import 'domain/threads.dart';
 import 'domain/discography.dart';
 import 'domain/manifest.dart';
+import 'domain/sync_bookmark.dart';
 import 'domain/soulseek.dart';
 import 'core/data/gets.dart';
 import 'core/ui/gets_bar.dart';
@@ -889,6 +891,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// until it was restarted. A moved fingerprint means fetch it all again.
   String? _syncedIntegrity;
 
+  /// Both of the above, kept between launches (domain/sync_bookmark.dart).
+  late final _bookmark = SyncBookmarkFile(widget.store.dir);
+
   /// When a moved fingerprint alone last caused a full fetch. The copy the
   /// phone downloads is published by the box in batches and can lag the
   /// fingerprint /changes reports, so without a limit a lagging copy would
@@ -1631,10 +1636,29 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // is waiting on.
     unawaited(widget.auth.accessToken());
     await _hydrateFromStore();
+    _openBookmark();
     if (mounted) await _sync();
     // Last, and not awaited by anything. The library is what the app is for;
     // an update notice is worth exactly as much attention as is left over.
     if (mounted) unawaited(_updates.check());
+  }
+
+  /// Where the last launch left off, when the library on the phone is still
+  /// the one it was written for.
+  void _openBookmark() {
+    final kept = _bookmark.read();
+    final holds =
+        kept?.holds(
+          server: widget.client.baseUrl,
+          build: _buildNumber,
+          songs: _manifest?.tracks.length ?? 0,
+          now: DateTime.now(),
+        ) ??
+        false;
+    DiagLog.log('startup: last sync ${holds ? 'still holds' : 'starts over'}');
+    if (!holds) return;
+    _lastSyncAt = kept!.watermark;
+    _syncedIntegrity = kept.integrity;
   }
 
   /// The library as the phone holds it, without lyrics, which follow a
@@ -1798,6 +1822,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       }
       if (raw != null && mounted) {
         var applyOk = false;
+        _bookmark.clear();
         try {
           await widget.manifestStore.apply(raw);
           applyOk = true;
@@ -1827,8 +1852,22 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           // The first load happens before the manifest exists, so recents
           // cannot resolve their tracks until now.
           unawaited(_onHistoryChanged());
-          // A lean manifest left the words out: fetch the ones that changed.
-          if (raw.lean) unawaited(_fetchChangedLyrics(raw));
+          final watermark = watermarkAfterApply(
+            current: null,
+            generatedAt: raw.generatedAt,
+            addedAts: appliedAddedAts,
+          );
+          final bookmark = watermark == null || raw.integrity == null
+              ? null
+              : SyncBookmark(
+                  server: widget.client.baseUrl,
+                  build: _buildNumber,
+                  integrity: raw.integrity!,
+                  watermark: watermark,
+                  fetchedAt: DateTime.now(),
+                  songs: fresh.tracks.length,
+                );
+          unawaited(_finishSync(raw, bookmark));
           synced = true;
         }
       } else if (fetchError != null && mounted) {
@@ -1929,20 +1968,31 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   bool _fetchingLyrics = false;
 
+  /// A lean manifest left the words out: fetches the ones that changed. Only
+  /// then is the sync whole, and written down for the next launch.
+  Future<void> _finishSync(TunesManifest raw, SyncBookmark? bookmark) async {
+    if (raw.lean && !await _fetchChangedLyrics(raw)) return;
+    if (bookmark != null) _bookmark.write(bookmark);
+  }
+
   /// The words of the songs whose lyrics changed since this phone last had
   /// them, a hundred at a time, after a lean manifest (tunesd leanManifest).
   /// The first one fetches every lyric once; after that only edits, new
   /// lyrics and drop moments come down.
-  Future<void> _fetchChangedLyrics(TunesManifest lean) async {
-    if (_fetchingLyrics) return;
+  Future<bool> _fetchChangedLyrics(TunesManifest lean) async {
+    if (_fetchingLyrics) return false;
     _fetchingLyrics = true;
     try {
       final stale = await widget.manifestStore.staleLyrics(lean);
       var changed = 0;
+      var whole = true;
       for (var i = 0; i < stale.length; i += 100) {
         final batch = stale.sublist(i, math.min(i + 100, stale.length));
         final got = await widget.client.lyricsFor(batch);
-        if (got == null || !mounted) break;
+        if (got == null || !mounted) {
+          whole = false;
+          break;
+        }
         for (final e in got.entries) {
           await widget.manifestStore.setLyrics(
             e.key,
@@ -1958,8 +2008,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         if (mounted) setState(() => _manifest = fresh);
         unawaited(_refreshPlayerTracks());
       }
+      return whole;
     } catch (e) {
       DiagLog.log('lyrics fetch failed: $e');
+      return false;
     } finally {
       _fetchingLyrics = false;
     }

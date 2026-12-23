@@ -112,9 +112,23 @@ export interface ReleaseLinkMeta {
   date?: string | null;
 }
 
-export function normalize(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, " ").trim();
+/** Remembers what a text works out to. A build cleans the same few thousand
+ * names and titles over and over; doing it each time held the whole daemon,
+ * streams included, for over a second at least once a minute (24 Dec). */
+function remembered<T>(work: (s: string) => T, most = 50_000): (s: string) => T {
+  const known = new Map<string, T>();
+  return (s) => {
+    let out = known.get(s);
+    if (out === undefined) {
+      if (known.size > most) known.clear();
+      out = work(s);
+      known.set(s, out);
+    }
+    return out;
+  };
 }
+
+export const normalize = remembered((s) => s.toLowerCase().replace(/\s+/g, " ").trim());
 
 const norm = normalize;
 
@@ -171,9 +185,7 @@ export function isCategoryRelease(title: string): boolean {
 
 /** A title for comparing: curly and straight quotes are one character, so
  * "AMERIKA’S NEXT TOP PARTY!" and "AMERIKA'S NEXT TOP PARTY!" are one album. */
-function sameTitle(title: string): string {
-  return norm(title).replace(/[‘’ʼ`´]/g, "'").replace(/[“”]/g, '"');
-}
+const sameTitle = remembered((title) => norm(title).replace(/[‘’ʼ`´]/g, "'").replace(/[“”]/g, '"'));
 
 /** Two release dates that can be the same record: equal, or one is only the
  * year of the other ("2025" and "2025-03-14"). Two full dates that differ
@@ -183,11 +195,11 @@ function sameYear(a: string | null, b: string | null): boolean {
   return (a.length === 4 || b.length === 4) && a.slice(0, 4) === b.slice(0, 4);
 }
 
-function titleTokens(title: string): string[] {
-  return sameTitle(title)
+const titleTokens = remembered((title): readonly string[] =>
+  sameTitle(title)
     .split(/[\/\-\s]+/)
-    .filter((t) => t.length > 0);
-}
+    .filter((t) => t.length > 0)
+);
 
 function tokenSubset(small: string, big: string): boolean {
   const s = titleTokens(small);
@@ -280,8 +292,9 @@ export function resolveTotalTracks(
  */
 /** The stamp of a lyric's words: 12 hex characters of its SHA-1. */
 export function lyricsRev(text: string | null): string | null {
-  return text == null || text === "" ? null : createHash("sha1").update(text).digest("hex").slice(0, 12);
+  return text == null || text === "" ? null : stamp(text);
 }
+const stamp = remembered((text) => createHash("sha1").update(text).digest("hex").slice(0, 12), 20_000);
 
 /**
  * The manifest without the lyrics' words, each song keeping its stamp
@@ -768,8 +781,9 @@ export function buildManifest(
         // tracks, which is one record, not three. Disjoint casts stay apart, so
         // two different albums that happen to share a title are unaffected.
         const sameAct = other.artist === r.artist;
-        const sharedCast = [...creditsOf(r.id)].some((n) => creditsOf(other.id).has(n));
-        const jointAlbum = sameTitle(other.title) === sameTitle(r.title) && sharedCast;
+        const jointAlbum =
+          sameTitle(other.title) === sameTitle(r.title) &&
+          [...creditsOf(r.id)].some((n) => creditsOf(other.id).has(n));
         if (!sameAct && !jointAlbum) continue;
         if (!sameYear(other.year, r.year)) continue;
         const rSmaller = r.trackShas.length <= other.trackShas.length;

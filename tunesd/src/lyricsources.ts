@@ -15,6 +15,7 @@
  * no lyrics (see [LyricChain.find]). Lyrics here are for the listener's own
  * library, never redistributed.
  */
+import { geniusBackoff, type Backoff } from "./backoff.js";
 import { LyricsUnavailable, kDurationToleranceSec, type LrclibClient, type LyricsCandidate } from "./lyrics.js";
 
 export type LyricTiming = "word" | "line" | "plain";
@@ -42,6 +43,9 @@ export interface Ours {
 export interface ChainAnswer {
   found: FoundLyrics | null;
   complete: boolean;
+  /** Nothing found and a source was down, but LRCLIB, the one that has most
+   * of them, answered: worth writing down for a day (LyricStore.setPartly). */
+  mostly?: boolean;
 }
 
 // ---------------------------------------------------------------- matching
@@ -244,6 +248,10 @@ function decodeEntities(s: string): string {
 const BROWSER_UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
+/** Genius refuses a program that says it is a browser, and answers one that
+ * says what it is (24 Dec). */
+export const GENIUS_UA = "music-library/1.0";
+
 async function getJson(fetcher: typeof fetch, url: string, headers: Record<string, string>): Promise<unknown> {
   let res: Response;
   try {
@@ -300,14 +308,29 @@ export class NeteaseClient {
 
 /** Genius: plain words, read off the song's page. */
 export class GeniusClient {
-  constructor(private readonly fetcher: typeof fetch = fetch) {}
+  constructor(
+    private readonly fetcher: typeof fetch = fetch,
+    private readonly backoff: Backoff = geniusBackoff,
+  ) {}
 
   async find(ours: Ours): Promise<FoundLyrics | null> {
+    if (this.backoff.resting) throw new LyricsUnavailable("genius is being left alone");
+    try {
+      const found = await this.ask(ours);
+      this.backoff.worked();
+      return found;
+    } catch (e) {
+      if (e instanceof LyricsUnavailable) this.backoff.failed();
+      throw e;
+    }
+  }
+
+  private async ask(ours: Ours): Promise<FoundLyrics | null> {
     const q = `${ours.artist.split(/,|;|\//)[0]?.trim() ?? ours.artist} ${ours.title.replace(/\(.*?\)|\[.*?\]/g, " ")}`;
     const search = (await getJson(
       this.fetcher,
       `https://genius.com/api/search/song?per_page=5&q=${encodeURIComponent(q.trim())}`,
-      { "User-Agent": BROWSER_UA, Accept: "application/json" },
+      { "User-Agent": GENIUS_UA, Accept: "application/json" },
     )) as {
       response?: {
         sections?: Array<{
@@ -327,7 +350,7 @@ export class GeniusClient {
     if (!hit) return null;
     let res: Response;
     try {
-      res = await this.fetcher(hit.url, { headers: { "User-Agent": BROWSER_UA }, signal: AbortSignal.timeout(20_000) });
+      res = await this.fetcher(hit.url, { headers: { "User-Agent": GENIUS_UA }, signal: AbortSignal.timeout(20_000) });
     } catch (e) {
       throw new LyricsUnavailable(String(e));
     }
@@ -362,6 +385,7 @@ export class LyricChain {
 
   async find(ours: Ours): Promise<ChainAnswer> {
     let complete = true;
+    let lrclibAnswered = true;
     const ask = async <T>(f: () => Promise<T>): Promise<T | null> => {
       try {
         return await f();
@@ -373,7 +397,14 @@ export class LyricChain {
     };
     const ne = await ask(() => this.netease.find(ours));
     if (ne?.timing === "word") return { found: ne, complete: true };
-    const lr = await ask(() => this.lrclib.candidate(ours));
+    const lr = await ask(async () => {
+      try {
+        return await this.lrclib.candidate(ours);
+      } catch (e) {
+        lrclibAnswered = false;
+        throw e;
+      }
+    });
     const lrSynced = fromLrclib(lr, true);
     if (lrSynced) return { found: lrSynced, complete: true };
     if (ne?.timing === "line") return { found: ne, complete: true };
@@ -381,6 +412,6 @@ export class LyricChain {
     if (lrPlain) return { found: lrPlain, complete: true };
     const ge = await ask(() => this.genius.find(ours));
     if (ge) return { found: ge, complete: true };
-    return { found: null, complete };
+    return { found: null, complete, ...(!complete && lrclibAnswered ? { mostly: true } : {}) };
   }
 }

@@ -24,11 +24,21 @@ class ManifestStore {
   Future<int> repoint(Map<String, String> pointers) async {
     if (pointers.isEmpty) return 0;
     return _db.transaction(() async {
+      // Nearly every pointer is to a copy this phone never kept anything
+      // under, so ask once which ones matter.
+      final kept = await _db
+          .customSelect(
+            'SELECT sha FROM liked_tracks UNION SELECT sha FROM playlist_items '
+            'UNION SELECT sha FROM play_events UNION SELECT sha FROM track_edits '
+            'UNION SELECT track_sha FROM queue_entries',
+          )
+          .get();
+      final held = {for (final r in kept) r.data.values.first as String?};
       var moved = 0;
       for (final e in pointers.entries) {
         final from = e.key;
         final to = e.value;
-        if (from == to) continue;
+        if (from == to || !held.contains(from)) continue;
         moved += await _db.customUpdate(
           'UPDATE OR IGNORE liked_tracks SET sha = ? WHERE sha = ?',
           variables: [Variable(to), Variable(from)],
@@ -76,63 +86,69 @@ class ManifestStore {
       for (final r in rows) {
         existingShas[r.sha] = r.addedAt;
       }
+      final tracksHeld = {for (final r in rows) r.sha: r};
 
       var inserted = 0;
       var updated = 0;
       final incomingShas = <String>{};
+      // Written together at the end, and only what differs from the row held.
+      // Every song used to be written on every sync, each one a round trip to
+      // the database's isolate and a scan of the whole search index: seconds
+      // of work to change nothing.
+      final trackRows = <TracksCompanion>[];
+      final releaseInserts = <ReleasesCompanion>[];
+      final artistInserts = <ArtistsCompanion>[];
       for (final t in manifest.tracks) {
         incomingShas.add(t.sha);
         final priorAdded = existingShas[t.sha];
         final effectiveAddedAt =
             priorAdded ?? t.addedAt?.millisecondsSinceEpoch;
         final searchText = _buildTrackSearchText(t);
-        await _db
-            .into(_db.tracks)
-            .insertOnConflictUpdate(
-              TracksCompanion.insert(
-                sha: t.sha,
-                size: Value(t.size),
-                codec: Value(t.codec),
-                sampleRate: Value(t.sampleRate),
-                channels: Value(t.channels),
-                bitrate: Value(t.bitrate),
-                durationMs: Value(t.durationMs),
-                title: Value(t.title),
-                artist: Value(t.artist),
-                album: Value(t.album),
-                year: Value(t.year),
-                artSha: Value(t.artSha),
-                releaseId: Value(t.releaseId),
-                releaseIdsJson: Value(jsonEncode(t.releaseIds)),
-                trackNumber: Value(t.trackNumber),
-                discNumber: Value(t.discNumber),
-                totalTracks: Value(t.totalTracks),
-                addedAt: Value(effectiveAddedAt),
-                searchText: Value(searchText),
-                // v3: embedded tags from the daemon. Stored raw; the
-                // local-wins policy lives in the query layer.
-                embeddedTitle: Value(t.embeddedTitle),
-                embeddedArtist: Value(t.embeddedArtist),
-                embeddedAlbum: Value(t.embeddedAlbum),
-                embeddedYear: Value(t.embeddedYear),
-                // v5: the act, with guests split out, so the artist list can
-                // group by it instead of the raw credit string.
-                primaryArtist: Value(t.primaryArtist),
-                featuredJson: Value(jsonEncode(t.featured)),
-                // The words, shared by everyone through the daemon. They were
-                // read off the wire and then dropped here, so even a daemon
-                // that sent lyrics left every phone without them.
-                // A lean manifest carries no words: the ones stored stay,
-                // and those whose stamp moved are fetched (staleLyrics).
-                lyrics: manifest.lean ? const Value.absent() : Value(t.lyrics),
-                lyricsSource: manifest.lean
-                    ? const Value.absent()
-                    : Value(t.lyricsSource),
-                lyricsRev: manifest.lean
-                    ? const Value.absent()
-                    : Value(t.lyricsRev),
-              ),
-            );
+        trackRows.add(
+          TracksCompanion.insert(
+            sha: t.sha,
+            size: Value(t.size),
+            codec: Value(t.codec),
+            sampleRate: Value(t.sampleRate),
+            channels: Value(t.channels),
+            bitrate: Value(t.bitrate),
+            durationMs: Value(t.durationMs),
+            title: Value(t.title),
+            artist: Value(t.artist),
+            album: Value(t.album),
+            year: Value(t.year),
+            artSha: Value(t.artSha),
+            releaseId: Value(t.releaseId),
+            releaseIdsJson: Value(jsonEncode(t.releaseIds)),
+            trackNumber: Value(t.trackNumber),
+            discNumber: Value(t.discNumber),
+            totalTracks: Value(t.totalTracks),
+            addedAt: Value(effectiveAddedAt),
+            searchText: Value(searchText),
+            // v3: embedded tags from the daemon. Stored raw; the
+            // local-wins policy lives in the query layer.
+            embeddedTitle: Value(t.embeddedTitle),
+            embeddedArtist: Value(t.embeddedArtist),
+            embeddedAlbum: Value(t.embeddedAlbum),
+            embeddedYear: Value(t.embeddedYear),
+            // v5: the act, with guests split out, so the artist list can
+            // group by it instead of the raw credit string.
+            primaryArtist: Value(t.primaryArtist),
+            featuredJson: Value(jsonEncode(t.featured)),
+            // The words, shared by everyone through the daemon. They were
+            // read off the wire and then dropped here, so even a daemon
+            // that sent lyrics left every phone without them.
+            // A lean manifest carries no words: the ones stored stay,
+            // and those whose stamp moved are fetched (staleLyrics).
+            lyrics: manifest.lean ? const Value.absent() : Value(t.lyrics),
+            lyricsSource: manifest.lean
+                ? const Value.absent()
+                : Value(t.lyricsSource),
+            lyricsRev: manifest.lean
+                ? const Value.absent()
+                : Value(t.lyricsRev),
+          ),
+        );
         if (priorAdded == null && effectiveAddedAt != null) {
           inserted++;
         } else if (priorAdded != null) {
@@ -153,6 +169,7 @@ class ManifestStore {
         for (final r in manifest.releases) r.id,
       };
       final releaseRows = await _db.select(_db.releases).get();
+      final releasesHeld = {for (final r in releaseRows) r.id: r};
       final releasesToRemove = releaseRows
           .map((r) => r.id)
           .where((id) => !incomingReleaseIds.contains(id))
@@ -167,6 +184,7 @@ class ManifestStore {
         for (final a in manifest.artists) a.name,
       };
       final artistRows = await _db.select(_db.artists).get();
+      final artistsHeld = {for (final a in artistRows) a.name: a};
       final artistsToRemove = artistRows
           .map((a) => a.name)
           .where((name) => !incomingArtistNames.contains(name))
@@ -179,51 +197,68 @@ class ManifestStore {
 
       for (final r in manifest.releases) {
         final searchText = _buildReleaseSearchText(r);
-        await _db
-            .into(_db.releases)
-            .insertOnConflictUpdate(
-              ReleasesCompanion.insert(
-                id: r.id,
-                title: r.title,
-                artist: r.artist,
-                year: Value(r.year),
-                artSha: Value(r.artSha),
-                totalTracks: Value(r.totalTracks),
-                type: Value(r.type),
-                trackShasJson: Value(jsonEncode(r.trackShas)),
-                releaseTracksJson: Value(
-                  jsonEncode(
-                    r.tracks
-                        .map(
-                          (t) => {
-                            'sha': t.sha,
-                            'trackNumber': t.trackNumber,
-                            'discNumber': t.discNumber,
-                          },
-                        )
-                        .toList(),
-                  ),
-                ),
-                searchText: Value(searchText),
+        releaseInserts.add(
+          ReleasesCompanion.insert(
+            id: r.id,
+            title: r.title,
+            artist: r.artist,
+            year: Value(r.year),
+            artSha: Value(r.artSha),
+            totalTracks: Value(r.totalTracks),
+            type: Value(r.type),
+            trackShasJson: Value(jsonEncode(r.trackShas)),
+            releaseTracksJson: Value(
+              jsonEncode(
+                r.tracks
+                    .map(
+                      (t) => {
+                        'sha': t.sha,
+                        'trackNumber': t.trackNumber,
+                        'discNumber': t.discNumber,
+                      },
+                    )
+                    .toList(),
               ),
-            );
+            ),
+            searchText: Value(searchText),
+          ),
+        );
       }
 
       for (final a in manifest.artists) {
-        await _db
-            .into(_db.artists)
-            .insertOnConflictUpdate(
-              ArtistsCompanion.insert(
-                name: a.name,
-                artSha: Value(a.artSha),
-                searchText: Value(a.name.toLowerCase()),
-                tagsJson: Value(jsonEncode(a.tags)),
-                genresJson: Value(
-                  jsonEncode([for (final g in a.genres) g.toJson()]),
-                ),
-              ),
-            );
+        artistInserts.add(
+          ArtistsCompanion.insert(
+            name: a.name,
+            artSha: Value(a.artSha),
+            searchText: Value(a.name.toLowerCase()),
+            tagsJson: Value(jsonEncode(a.tags)),
+            genresJson: Value(
+              jsonEncode([for (final g in a.genres) g.toJson()]),
+            ),
+          ),
+        );
       }
+
+      await _db.batch((batch) {
+        batch.insertAllOnConflictUpdate(_db.tracks, [
+          for (final c in trackRows)
+            if (tracksHeld[c.sha.value] case final held
+                when held == null || held.copyWithCompanion(c) != held)
+              c,
+        ]);
+        batch.insertAllOnConflictUpdate(_db.releases, [
+          for (final c in releaseInserts)
+            if (releasesHeld[c.id.value] case final held
+                when held == null || held.copyWithCompanion(c) != held)
+              c,
+        ]);
+        batch.insertAllOnConflictUpdate(_db.artists, [
+          for (final c in artistInserts)
+            if (artistsHeld[c.name.value] case final held
+                when held == null || held.copyWithCompanion(c) != held)
+              c,
+        ]);
+      });
 
       return ManifestApplyResult(
         tracksInserted: inserted,
