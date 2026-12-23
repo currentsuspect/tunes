@@ -211,7 +211,14 @@ class GetsController extends ChangeNotifier {
       // Whole percents: the bar shows no finer.
       ((a.progress ?? -1) * 100).round() == ((b.progress ?? -1) * 100).round();
 
+  bool _checking = false;
+
+  /// One question at a time. A slow box used to be asked again every two
+  /// seconds regardless, and an old answer coming in after a newer one put a
+  /// finished song back to downloading, to be announced a second time.
   Future<void> _check() async {
+    if (_checking) return;
+    _checking = true;
     try {
       final jobs = await client.soulseekJobs();
       // Only the songs this phone is following; the list is everyone's.
@@ -240,6 +247,8 @@ class GetsController extends ChangeNotifier {
       ]);
     } catch (_) {
       // The box is unreachable for a moment; ask again next tick.
+    } finally {
+      _checking = false;
     }
   }
 

@@ -6,6 +6,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../core/data/download_manager.dart';
+
 import '../../core/audio/tune_player.dart';
 import '../../core/data/art_store.dart';
 import '../../core/data/download_store.dart';
@@ -664,6 +666,10 @@ class _SettingsPageState extends State<SettingsPage> {
                                           '${Device.noun}. You can download them again.',
                                       action: 'Remove',
                                       run: () async {
+                                        // What is still coming down too, or
+                                        // it lands after the clearing out.
+                                        DownloadScope.maybeOf(context)
+                                            ?.cancelAll();
                                         for (final sha in widget.store.shas) {
                                           await widget.store.remove(sha);
                                         }

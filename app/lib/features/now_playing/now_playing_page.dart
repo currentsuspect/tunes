@@ -159,25 +159,21 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
     );
   }
 
-  void _openAlbum(BuildContext context, ManifestTrack track) {
-    ManifestRelease? release;
+  /// The record [track] is on, or null when the library has none for it.
+  ManifestRelease? _albumOf(ManifestTrack track) {
     if (track.releaseId != null) {
       for (final r in _library.releases) {
-        if (r.id == track.releaseId) {
-          release = r;
-          break;
-        }
+        if (r.id == track.releaseId) return r;
       }
     }
-    if (release == null) {
-      for (final r in _library.releases) {
-        if (r.artist == track.artistDisplay && r.title == track.album) {
-          release = r;
-          break;
-        }
-      }
+    for (final r in _library.releases) {
+      if (r.artist == track.artistDisplay && r.title == track.album) return r;
     }
-    final resolved = release;
+    return null;
+  }
+
+  void _openAlbum(BuildContext context, ManifestTrack track) {
+    final resolved = _albumOf(track);
     if (resolved == null) return;
     // Recorded after the player, like _openArtist.
     NavScope.of(context).openPanel(
@@ -429,11 +425,14 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
                                         Icons.person_outline_rounded,
                                         'Go to artist',
                                       ),
-                                      tunesMenuItem(
-                                        'album',
-                                        Icons.album_outlined,
-                                        'Go to album',
-                                      ),
+                                      // Not for a song with no record: it
+                                      // was there, and did nothing.
+                                      if (_albumOf(current) != null)
+                                        tunesMenuItem(
+                                          'album',
+                                          Icons.album_outlined,
+                                          'Go to album',
+                                        ),
                                       tunesMenuDivider(),
                                       tunesMenuItem(
                                         'playlist',

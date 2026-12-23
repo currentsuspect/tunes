@@ -59,10 +59,13 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _put(String key, String value) async {
+  /// [quiet] tells no one. For what is written down as the music plays and
+  /// shown nowhere: where the song had got to is saved every five seconds,
+  /// and each save used to redraw every screen that reads a setting.
+  Future<void> _put(String key, String value, {bool quiet = false}) async {
     if (_cache[key] == value) return;
     _cache[key] = value;
-    notifyListeners();
+    if (!quiet) notifyListeners();
     await _db
         .into(_db.settings)
         .insertOnConflictUpdate(
@@ -70,10 +73,10 @@ class SettingsStore extends ChangeNotifier {
         );
   }
 
-  Future<void> _clear(String key) async {
+  Future<void> _clear(String key, {bool quiet = false}) async {
     if (!_cache.containsKey(key)) return;
     _cache.remove(key);
-    notifyListeners();
+    if (!quiet) notifyListeners();
     await (_db.delete(_db.settings)..where((t) => t.key.equals(key))).go();
   }
 
@@ -400,8 +403,8 @@ class SettingsStore extends ChangeNotifier {
   }
 
   Future<void> setLastPlayedSha(String? sha) => sha == null || sha.isEmpty
-      ? _clear(_lastPlayedSha)
-      : _put(_lastPlayedSha, sha);
+      ? _clear(_lastPlayedSha, quiet: true)
+      : _put(_lastPlayedSha, sha, quiet: true);
 
   /// How far into [lastPlayedSha] playback had reached.
   ///
@@ -414,7 +417,7 @@ class SettingsStore extends ChangeNotifier {
   }
 
   Future<void> setLastPosition(Duration position) =>
-      _put(_lastPositionMs, '${position.inMilliseconds}');
+      _put(_lastPositionMs, '${position.inMilliseconds}', quiet: true);
 
   // --- server --------------------------------------------------------------
 

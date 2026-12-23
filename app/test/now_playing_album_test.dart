@@ -64,6 +64,39 @@ void main() {
     if (await tmp.exists()) await tmp.delete(recursive: true);
   });
 
+  for (final (name, releases, shown) in [
+    ('a song with no record has no Go to album', const <ManifestRelease>[], 0),
+    ('a song with one has', const [_b4vxn], 1),
+  ]) {
+    testWidgets(name, (tester) async {
+      final library = TunesManifest(tracks: [_trinity], releases: releases);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: NavScope(
+            controller: NavController(),
+            child: NowPlayingPage(
+              player: FakeTunePlayer()..playQueue([_trinity], 0),
+              manifest: library,
+              libraryNow: () => library,
+              store: store,
+              downloading: const {},
+              onDownload: (_) {},
+              offline: false,
+              artUrlFor: (s) => 'http://test/art/$s',
+              manifestStore: ManifestStore(db),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byTooltip('More'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Go to artist'), findsOneWidget);
+      expect(find.text('Go to album'), findsNWidgets(shown));
+    });
+  }
+
   testWidgets('the album opens from Now Playing though it arrived after the '
       'page was built', (tester) async {
     final nav = NavController();
