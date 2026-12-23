@@ -36,6 +36,11 @@ class SleepTimer extends ChangeNotifier {
   String? _releaseId;
   bool _fade = true;
   bool _faded = false;
+
+  /// The song was in its last seconds when last heard from, and was the last
+  /// of its record. On repeat the end shows only as starting over.
+  bool _ending = false;
+  bool _onLast = false;
   Timer? _tick;
 
   SleepMode get mode => _mode;
@@ -100,6 +105,7 @@ class SleepTimer extends ChangeNotifier {
     final cur = player.current;
     _songSha = cur?.sha;
     _releaseId = cur?.releaseId;
+    _note();
     player.addListener(_onPlayer);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _check());
   }
@@ -108,16 +114,32 @@ class SleepTimer extends ChangeNotifier {
   /// another record, means it is time.
   void _onPlayer() {
     final cur = player.current;
+    // Only on repeat: starting a song over by hand is not its end.
+    final cameRound =
+        _ending &&
+        (player.repeat != PlaybackRepeat.off || player.goesRound) &&
+        player.position < const Duration(seconds: 3);
     switch (_mode) {
       case SleepMode.endOfSong:
-        if (cur?.sha != _songSha) _sleep(rewind: true);
+        if (cur?.sha != _songSha || cameRound) _sleep(rewind: true);
       case SleepMode.endOfAlbum:
-        if (cur == null || _releaseId == null || cur.releaseId != _releaseId) {
-          _sleep(rewind: true);
-        }
+        // A song with no record is a record of one.
+        final over = _releaseId == null
+            ? cur?.sha != _songSha
+            : cur?.releaseId != _releaseId;
+        if (over || (cameRound && _onLast)) _sleep(rewind: true);
       case SleepMode.timed || SleepMode.off:
         break;
     }
+    if (active) _note();
+  }
+
+  void _note() {
+    final length = player.duration;
+    _ending =
+        length > const Duration(seconds: 15) &&
+        length - player.position < const Duration(seconds: 5);
+    _onLast = _releaseId == null || _lastOfRelease();
   }
 
   void _check() {

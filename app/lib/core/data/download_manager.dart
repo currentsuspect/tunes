@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 
@@ -66,6 +68,7 @@ class DownloadManager extends ChangeNotifier {
     required this.store,
     this.maxConcurrent = 2,
     this.artStore,
+    this.pendingFile,
   });
 
   final TunesClient client;
@@ -75,6 +78,10 @@ class DownloadManager extends ChangeNotifier {
   /// complete offline copy, not audio with empty frames. Best effort and
   /// outside the track pipeline: art never blocks, fails, or cancels audio.
   final ArtStore? artStore;
+
+  /// Where what is still to come is kept, so closing the app halfway through
+  /// an album does not forget the other half. Null keeps nothing.
+  final File? pendingFile;
 
   /// Two at a time: enough to keep the link busy, few enough that a phone on
   /// wi-fi is not fighting itself for bandwidth.
@@ -117,6 +124,80 @@ class DownloadManager extends ChangeNotifier {
       if (j.phase == DownloadPhase.running) partial += j.progress ?? 0;
     }
     return ((_batchDone + partial) / _batchTotal).clamp(0.0, 1.0);
+  }
+
+  bool _online = true;
+
+  /// Whether the server can be reached. Nothing starts while it cannot, and
+  /// once it can, what failed meanwhile goes again by itself: losing the
+  /// signal used to fail a whole album in seconds, song by song.
+  set online(bool on) {
+    if (on == _online) return;
+    _online = on;
+    if (!on) return;
+    final failed = [
+      for (final j in _jobs.values)
+        if (j.phase == DownloadPhase.failed) j.sha,
+    ];
+    if (failed.isNotEmpty) {
+      if (activeCount == 0) {
+        _batchTotal = failed.length;
+        _batchDone = 0;
+      }
+      failed.forEach(_wait);
+      notifyListeners();
+    }
+    _pump();
+  }
+
+  void _wait(String sha) {
+    _jobs[sha] = DownloadJob(sha: sha, phase: DownloadPhase.queued);
+    if (!_waiting.contains(sha)) _waiting.add(sha);
+  }
+
+  bool _disposed = false;
+  bool _keeping = false;
+
+  /// Writes down what is still wanted, once per burst of changes. Straight to
+  /// disk: it is a few names, and the app may be closed right after.
+  void _keep() {
+    final file = pendingFile;
+    if (file == null || _keeping || _disposed) return;
+    _keeping = true;
+    scheduleMicrotask(() {
+      _keeping = false;
+      if (_disposed) return;
+      try {
+        if (_jobs.isEmpty) {
+          if (file.existsSync()) file.deleteSync();
+          return;
+        }
+        final tmp = File('${file.path}.tmp')
+          ..writeAsStringSync(jsonEncode(_jobs.keys.toList()));
+        tmp.renameSync(file.path);
+      } catch (_) {
+        // They still download now; only a restart would forget them.
+      }
+    });
+  }
+
+  /// Goes on with what was still to come when the app last closed. [artFor]
+  /// answers with a song's cover, or null when the song is not in the library
+  /// any more, which leaves it out.
+  void restore(({String? artSha})? Function(String sha) artFor) {
+    final file = pendingFile;
+    if (file == null) return;
+    try {
+      if (!file.existsSync()) return;
+      final shas = (jsonDecode(file.readAsStringSync()) as List).cast<String>();
+      for (final sha in shas) {
+        final song = artFor(sha);
+        if (song != null) enqueue(sha, artSha: song.artSha);
+      }
+    } catch (_) {
+      return;
+    }
+    _keep();
   }
 
   DateTime _lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
@@ -165,6 +246,7 @@ class DownloadManager extends ChangeNotifier {
     _jobs[sha] = DownloadJob(sha: sha, phase: DownloadPhase.queued);
     _waiting.add(sha);
     notifyListeners();
+    _keep();
     _pump();
   }
 
@@ -177,6 +259,7 @@ class DownloadManager extends ChangeNotifier {
       _jobs.remove(sha);
       if (_batchTotal > 0) _batchTotal -= 1;
     }
+    _keep();
     notifyListeners();
   }
 
@@ -184,6 +267,7 @@ class DownloadManager extends ChangeNotifier {
   void dismiss(String sha) {
     if (_jobs[sha]?.phase == DownloadPhase.failed) {
       _jobs.remove(sha);
+      _keep();
       notifyListeners();
     }
   }
@@ -195,7 +279,7 @@ class DownloadManager extends ChangeNotifier {
   }
 
   void _pump() {
-    while (_running < maxConcurrent && _waiting.isNotEmpty) {
+    while (_online && _running < maxConcurrent && _waiting.isNotEmpty) {
       final sha = _waiting.removeFirst();
       // Could have been cancelled while waiting.
       if (!_jobs.containsKey(sha)) continue;
@@ -234,19 +318,29 @@ class DownloadManager extends ChangeNotifier {
       _jobs.remove(sha);
       if (_batchTotal > 0) _batchTotal -= 1;
     } catch (e) {
+      if (!_online && !signal.isCancelled) {
+        // The connection's doing, not the song's: it waits for it.
+        _wait(sha);
+        return;
+      }
       _jobs[sha] =
           (_jobs[sha] ?? DownloadJob(sha: sha, phase: DownloadPhase.running))
               .copyWith(phase: DownloadPhase.failed, error: e.toString());
     } finally {
       _signals.remove(sha);
       _running--;
-      notifyListeners();
-      _pump();
+      if (!_disposed) {
+        _keep();
+        notifyListeners();
+        _pump();
+      }
     }
   }
 
   @override
   void dispose() {
+    // Closing is not cancelling: what was still to come stays written down.
+    _disposed = true;
     cancelAll();
     super.dispose();
   }

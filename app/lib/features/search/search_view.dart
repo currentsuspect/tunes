@@ -87,6 +87,9 @@ class _SearchViewState extends State<SearchView> {
   int? _cachedKey;
   SearchResults? _server;
 
+  /// The query [_server] answers.
+  String? _serverFor;
+
   SearchKind _kind = SearchKind.all;
   SongSort _sort = SongSort.best;
   bool _onPhone = false;
@@ -235,7 +238,11 @@ class _SearchViewState extends State<SearchView> {
     }
     _typing = Timer(const Duration(milliseconds: 110), () {
       if (!mounted) return;
-      setState(() => _query = v);
+      setState(() {
+        _query = v;
+        // The box's answer to another name has no place among these.
+        if (_serverFor != v.trim()) _server = null;
+      });
       // Asked now, not at the next frame: the answer, and the Soulseek
       // look-out if it finds nothing, start from here.
       _current();
@@ -253,7 +260,10 @@ class _SearchViewState extends State<SearchView> {
         final results = await future;
         if (_controller.text.trim() != q) return;
         if (!mounted) return;
-        setState(() => _server = results);
+        setState(() {
+          _server = results;
+          _serverFor = q;
+        });
       } catch (_) {
         // box unreachable: the library search below needs nothing from it
         if (!mounted) return;

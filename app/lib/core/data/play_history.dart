@@ -30,6 +30,9 @@ class PlayHistory extends ChangeNotifier {
   /// reports at most every 250ms, so a real advance is never near this.
   static const _seekThreshold = Duration(seconds: 2);
 
+  /// How near the end and the start count as the song coming round again.
+  static const _loopEdge = Duration(seconds: 5);
+
   String? _sha;
   int _startedAt = 0;
   int _durationMs = 0;
@@ -53,6 +56,23 @@ class PlayHistory extends ChangeNotifier {
     }
 
     final position = _player.position;
+    // A song whose length its file does not say: the decoder knows by now.
+    if (_durationMs <= 0) _durationMs = _player.duration.inMilliseconds;
+    // Back at the start of a song that had ended, or was heard enough to
+    // count: this is another listen. On repeat, an evening of one song used
+    // to go down as playing it once.
+    final atEnd =
+        _durationMs > 3 * _loopEdge.inMilliseconds &&
+        _lastPosition.inMilliseconds >= _durationMs - _loopEdge.inMilliseconds;
+    if (position < _loopEdge &&
+        _lastPosition > _loopEdge * 2 &&
+        (atEnd || _countsAsPlay(_listenedMs, _durationMs))) {
+      _finalise();
+      _sha = sha;
+      _startedAt = DateTime.now().millisecondsSinceEpoch;
+      _lastPosition = position;
+      return;
+    }
     final delta = position - _lastPosition;
     // Only forward motion of a plausible size counts. A backwards jump is a
     // seek or a repeat; a large forward jump is a seek. Neither was heard.
@@ -62,38 +82,48 @@ class PlayHistory extends ChangeNotifier {
     _lastPosition = position;
   }
 
-  /// Writes the listen in progress, if there is one worth writing.
+  /// Writes the listen in progress, if there is one worth writing, and goes
+  /// on counting it.
   ///
   /// Call before the app goes away: a listen that is never settled is a
   /// listen that never happened, and closing the app mid-track is ordinary.
-  void flush() => _finalise();
+  /// So is locking the phone and listening on. That used to cut the song in
+  /// two, with the rest of it recorded as a skip.
+  void flush() => _write();
 
   void _finalise() {
-    final sha = _sha;
-    if (sha == null) return;
-    final listened = _listenedMs;
+    _write();
     _sha = null;
     _listenedMs = 0;
+    _row = null;
+  }
+
+  /// The listen in progress, once it has been written down.
+  Future<int>? _row;
+
+  void _write() {
+    final sha = _sha;
     // A second of audio is a mis-tap, not a listen, and recording it would
     // put noise into every signal built on this.
-    if (listened < 1000) return;
-    final completed = _countsAsPlay(listened, _durationMs);
-    final startedAt = _startedAt;
-    final durationMs = _durationMs;
+    if (sha == null || _listenedMs < 1000) return;
+    final event = PlayEventsCompanion.insert(
+      sha: sha,
+      startedAt: _startedAt,
+      listenedMs: _listenedMs,
+      durationMs: Value(_durationMs),
+      completed: Value(_countsAsPlay(_listenedMs, _durationMs)),
+    );
     // Not awaited: the player has already moved on, and a write that fails
     // must not take playback with it.
-    _db
-        .into(_db.playEvents)
-        .insert(
-          PlayEventsCompanion.insert(
-            sha: sha,
-            startedAt: startedAt,
-            listenedMs: listened,
-            durationMs: Value(durationMs),
-            completed: Value(completed),
-          ),
-        )
-        .then((_) => notifyListeners(), onError: (_) {});
+    final row = _row;
+    final Future<void> written = row == null
+        ? _row = _db.into(_db.playEvents).insert(event)
+        : row.then(
+            (id) => (_db.update(
+              _db.playEvents,
+            )..where((e) => e.id.equals(id))).write(event),
+          );
+    written.then((_) => notifyListeners(), onError: (_) {});
   }
 
   static bool _countsAsPlay(int listenedMs, int durationMs) {
@@ -115,6 +145,7 @@ class PlayHistory extends ChangeNotifier {
   Future<void> clear() async {
     _sha = null;
     _listenedMs = 0;
+    _row = null;
     await _db.delete(_db.playEvents).go();
     notifyListeners();
   }

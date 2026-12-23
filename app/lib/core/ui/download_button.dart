@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../platform/device.dart';
 
 import 'package:flutter/material.dart';
@@ -44,10 +46,11 @@ class DownloadButton extends StatelessWidget {
   /// app shell, a test): the caller's own idea of whether this is downloading.
   final bool fallbackActive;
 
-  Future<void> _remove(BuildContext context, DownloadManager? manager) async {
+  void _remove(BuildContext context, DownloadManager? manager) {
     final messenger = ScaffoldMessenger.of(context);
-    await store.remove(sha);
-    if (!context.mounted) return;
+    // The row changes at once, so the note does too: neither waits for the
+    // disk.
+    unawaited(store.remove(sha));
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(

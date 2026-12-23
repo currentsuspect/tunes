@@ -274,6 +274,126 @@ void main() {
       expect(client.started.containsKey('b'), isTrue);
     },
   );
+
+  group('losing the connection and closing the app', () {
+    test('nothing starts offline, and what failed goes again', () async {
+      manager.enqueue('a');
+      manager.enqueue('b');
+      manager.enqueue('c');
+      await settle();
+      client.fail('a', StateError('no route')); // before anyone knew
+      await settle();
+      expect(manager.jobFor('a')!.phase, DownloadPhase.failed);
+      manager.online = false;
+      client.fail('b', StateError('no route'));
+      client.fail('c', StateError('no route'));
+      manager.enqueue('d');
+      await settle();
+      expect(manager.jobFor('b')!.phase, DownloadPhase.queued);
+      expect(client.started.containsKey('d'), isFalse);
+
+      client.started.clear();
+      manager.online = true;
+      // As long as it takes on a busy machine, up to a limit.
+      for (var i = 0; i < 100 && manager.jobs.isNotEmpty; i++) {
+        for (final g in client.started.values.toList()) {
+          if (!g.isCompleted) g.complete();
+        }
+        await settle();
+      }
+      expect(store.shas.toSet(), {'a', 'b', 'c', 'd'});
+      expect(manager.jobs, isEmpty);
+    });
+
+    test('what was still to come is there after a restart', () async {
+      final file = File('${tmp.path}/pending.json');
+      DownloadManager make() => DownloadManager(
+        client: client,
+        store: store,
+        maxConcurrent: 1,
+        pendingFile: file,
+      );
+      final m = make();
+      m.enqueue('a');
+      m.enqueue('b');
+      m.enqueue('c');
+      m.enqueue('gone');
+      await settle();
+      client.finish('a');
+      await settle();
+      m.cancel('c');
+      await settle();
+      m.dispose();
+
+      final again = make();
+      again.restore((sha) => sha == 'gone' ? null : (artSha: null));
+      await settle();
+      expect(again.jobs.keys, ['b']);
+      client.finish('b');
+      await settle();
+      expect(store.contains('b'), isTrue);
+      expect(file.existsSync(), isFalse);
+      again.dispose();
+    });
+
+    test('songs finishing together leave a list that can be read', () async {
+      await Future.wait([
+        for (var i = 0; i < 40; i++) store.add('s$i', '${tmp.path}/s$i'),
+      ]);
+      final again = DownloadStore(tmp);
+      await again.load();
+      expect(again.shas, hasLength(40));
+    });
+  });
+
+  group('over a real connection', () {
+    late HttpServer server;
+    late void Function(HttpRequest) answer;
+    setUp(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((r) => answer(r));
+      TunesClient.downloadStall = const Duration(milliseconds: 300);
+    });
+    tearDown(() async {
+      TunesClient.downloadStall = const Duration(seconds: 45);
+      await server.close(force: true);
+    });
+
+    test('a connection that goes silent fails instead of hanging', () async {
+      answer = (r) async {
+        r.response.contentLength = 1000;
+        r.response.add(List.filled(10, 1));
+        await r.response.flush();
+      };
+      final path = '${tmp.path}/song';
+      await expectLater(
+        TunesClient('http://127.0.0.1:${server.port}')
+            .downloadTrack('song', path)
+            .timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<TimeoutException>().having(
+            (e) => e.duration,
+            'the stall, not this test giving up',
+            TunesClient.downloadStall,
+          ),
+        ),
+      );
+      expect(tmp.listSync(), isEmpty);
+    });
+
+    test('a whole song lands under its own name', () async {
+      answer = (r) {
+        r.response.contentLength = 1000;
+        r.response.add(List.filled(1000, 1));
+        r.response.close();
+      };
+      final path = '${tmp.path}/song';
+      await TunesClient('http://127.0.0.1:${server.port}')
+          .downloadTrack('song', path);
+      expect(tmp.listSync().map((f) => f.path), [path]);
+      expect(File(path).lengthSync(), 1000);
+    });
+  });
 }
 
 class _FakeArt extends ArtStore {

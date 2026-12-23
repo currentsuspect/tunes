@@ -1,6 +1,7 @@
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tunes/core/audio/sleep_timer.dart';
+import 'package:tunes/core/audio/tune_player.dart';
 import 'package:tunes/domain/manifest.dart';
 
 import 'widget_test.dart' show FakeTunePlayer;
@@ -27,6 +28,16 @@ class _Player extends FakeTunePlayer {
   final levels = <double>[];
   @override
   void setVolume(double level) => levels.add(level);
+
+  Duration? at;
+  @override
+  Duration get position => at ?? super.position;
+  @override
+  Duration get duration => const Duration(seconds: 200);
+  void tick(int seconds) {
+    at = Duration(seconds: seconds);
+    notifyListeners();
+  }
 }
 
 void main() {
@@ -85,6 +96,51 @@ void main() {
     p.playQueue([_t('a', 'r1'), _t('b', 'r1'), _t('c', 'r2')], 0);
     s.endOfAlbum();
     p.next();
+    expect(p.playing, isTrue);
+    p.next();
+    expect(p.playing, isFalse);
+    s.dispose();
+  });
+
+  test('end of song stops a song on repeat when it comes round', () {
+    final p = _Player();
+    final s = SleepTimer(player: p);
+    p.playQueue([_t('a', 'r1')], 0);
+    p.setRepeat(PlaybackRepeat.one);
+    s.endOfSong();
+    p.tick(100);
+    p.tick(1); // sought back by hand
+    expect(p.playing, isTrue);
+    p.tick(199);
+    p.tick(0);
+    expect(p.playing, isFalse);
+    expect(s.active, isFalse);
+    s.dispose();
+  });
+
+  test('end of album works on a song that has no album', () {
+    final p = _Player();
+    final s = SleepTimer(player: p);
+    final single = ManifestTrack(
+      sha: 'x',
+      size: 1,
+      codec: 'flac',
+      sampleRate: 44100,
+      channels: 2,
+      bitrate: 900,
+      durationMs: 200000,
+      title: 'x',
+      artist: 'A',
+      album: '',
+      year: null,
+      artSha: null,
+      releaseId: null,
+      trackNumber: null,
+      discNumber: null,
+    );
+    p.playQueue([single, _t('b', 'r1')], 0);
+    s.endOfAlbum();
+    p.tick(50);
     expect(p.playing, isTrue);
     p.next();
     expect(p.playing, isFalse);
