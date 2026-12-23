@@ -571,6 +571,7 @@ void main() {
     _FakeClient client,
     FakeTunePlayer player, {
     Reachability? reachability,
+    String? Function(String sha)? cachedPath,
   }) async {
     history = PlayHistory(db, player);
     // Un-enrolled, which is what these tests want: the library UI must render
@@ -597,6 +598,7 @@ void main() {
         history: history,
         likes: likes,
         playlists: playlists,
+        cachedPath: cachedPath,
       ),
     );
     await tester.pumpAndSettle();
@@ -2663,6 +2665,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.current?.title, 'Bassline');
     // Both are on the device, so the other one is playable.
+    expect((await player.onQueueEnded!(player.current!))?.title, 'Nightdrive');
+  });
+
+  testWidgets('offline radio also plays what was kept from streaming', (
+    tester,
+  ) async {
+    final reach = Reachability();
+    final player = FakeTunePlayer();
+    await tester.runAsync(
+      () => store.add('a' * 64, '${tempDir.path}/bassline'),
+    );
+    await pumpApp(
+      tester,
+      _FakeClient(() async => _manifestOf(_library())),
+      player,
+      reachability: reach,
+      cachedPath: (sha) => sha == 'b' * 64 ? '${tempDir.path}/kept' : null,
+    );
+    await goToLibrary(tester);
+    reach.setOffline(true);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Bassline'));
+    await tester.pumpAndSettle();
     expect((await player.onQueueEnded!(player.current!))?.title, 'Nightdrive');
   });
 

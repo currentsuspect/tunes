@@ -69,6 +69,7 @@ class DownloadManager extends ChangeNotifier {
     this.maxConcurrent = 2,
     this.artStore,
     this.pendingFile,
+    this.alreadyHere,
   });
 
   final TunesClient client;
@@ -82,6 +83,11 @@ class DownloadManager extends ChangeNotifier {
   /// Where what is still to come is kept, so closing the app halfway through
   /// an album does not forget the other half. Null keeps nothing.
   final File? pendingFile;
+
+  /// The whole song, if this device holds a copy of it already: what was
+  /// streamed is kept for a while. Downloading it is then a copy, which costs
+  /// no data and works with no connection.
+  final String? Function(String sha)? alreadyHere;
 
   /// Two at a time: enough to keep the link busy, few enough that a phone on
   /// wi-fi is not fighting itself for bandwidth.
@@ -155,6 +161,9 @@ class DownloadManager extends ChangeNotifier {
     if (!_waiting.contains(sha)) _waiting.add(sha);
   }
 
+  /// Here, but not yet written on the list of downloads.
+  final Set<String> _saving = {};
+
   bool _disposed = false;
   bool _keeping = false;
 
@@ -168,12 +177,13 @@ class DownloadManager extends ChangeNotifier {
       _keeping = false;
       if (_disposed) return;
       try {
-        if (_jobs.isEmpty) {
+        final wanted = {..._jobs.keys, ..._saving}.toList();
+        if (wanted.isEmpty) {
           if (file.existsSync()) file.deleteSync();
           return;
         }
         final tmp = File('${file.path}.tmp')
-          ..writeAsStringSync(jsonEncode(_jobs.keys.toList()));
+          ..writeAsStringSync(jsonEncode(wanted));
         tmp.renameSync(file.path);
       } catch (_) {
         // They still download now; only a restart would forget them.
@@ -279,11 +289,43 @@ class DownloadManager extends ChangeNotifier {
   }
 
   void _pump() {
-    while (_online && _running < maxConcurrent && _waiting.isNotEmpty) {
-      final sha = _waiting.removeFirst();
+    while (_running < maxConcurrent && _waiting.isNotEmpty) {
+      // With no connection, only what is here already can go.
+      final sha = _online
+          ? _waiting.first
+          : _waiting.where((s) => _here(s) != null).firstOrNull;
+      if (sha == null) return;
+      _waiting.remove(sha);
       // Could have been cancelled while waiting.
       if (!_jobs.containsKey(sha)) continue;
       unawaited(_run(sha));
+    }
+  }
+
+  /// Songs whose copy here could not be used, so they are not tried again and
+  /// again with no connection.
+  final Set<String> _noCopy = {};
+
+  String? _here(String sha) =>
+      _noCopy.contains(sha) ? null : alreadyHere?.call(sha);
+
+  /// Whether [sha] was copied to [path] from what is already here.
+  Future<bool> _copyOver(String sha, String path) async {
+    final from = _here(sha);
+    if (from == null || from == path) return false;
+    final part = File('$path.part');
+    try {
+      await part.parent.create(recursive: true);
+      await File(from).copy(part.path);
+      await part.rename(path);
+      return true;
+    } catch (_) {
+      // Cleared away meanwhile, or no room: fetch it the ordinary way.
+      _noCopy.add(sha);
+      try {
+        await part.delete();
+      } catch (_) {}
+      return false;
     }
   }
 
@@ -298,18 +340,29 @@ class DownloadManager extends ChangeNotifier {
 
     final path = store.newPathFor(sha);
     try {
-      await client.downloadTrack(
-        sha,
-        path,
-        cancel: signal,
-        onProgress: (received, total) {
-          final job = _jobs[sha];
-          if (job == null) return;
-          _jobs[sha] = job.copyWith(received: received, total: total);
-          _notifyProgress();
-        },
+      if (_here(sha) == null || !await _copyOver(sha, path)) {
+        await client.downloadTrack(
+          sha,
+          path,
+          cancel: signal,
+          onProgress: (received, total) {
+            final job = _jobs[sha];
+            if (job == null) return;
+            _jobs[sha] = job.copyWith(received: received, total: total);
+            _notifyProgress();
+          },
+        );
+      }
+      // Done as soon as the song is here: nothing on screen, nor the next
+      // download, waits for the list of them to be written. Until it is, the
+      // song still counts as wanted, in case the app is closed right now.
+      _saving.add(sha);
+      unawaited(
+        store.add(sha, path).whenComplete(() {
+          _saving.remove(sha);
+          _keep();
+        }),
       );
-      await store.add(sha, path);
       _jobs.remove(sha);
       _batchDone += 1;
       onSaved?.call(sha);

@@ -346,6 +346,56 @@ void main() {
     });
   });
 
+  group('a song streamed before', () {
+    late File cached;
+    late DownloadManager m;
+    setUp(() async {
+      cached = File('${tmp.path}/cache/a');
+      await cached.create(recursive: true);
+      await cached.writeAsBytes(List.filled(100, 7));
+      m = DownloadManager(
+        client: client,
+        store: store,
+        alreadyHere: (sha) => sha == 'a' ? cached.path : null,
+      );
+    });
+    tearDown(() => m.dispose());
+
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 60 && !done(); i++) {
+        await settle();
+      }
+    }
+
+    test('is copied, not fetched again, even with no connection', () async {
+      m.online = false;
+      m.enqueue('b');
+      m.enqueue('a');
+      await until(() => store.contains('a'));
+      expect(File(store.pathFor('a')!).lengthSync(), 100);
+      expect(cached.existsSync(), isTrue);
+      expect(client.started, isEmpty);
+      expect(m.jobFor('b')!.phase, DownloadPhase.queued);
+    });
+
+    test('is fetched when its copy has gone, and does not spin', () async {
+      await cached.delete();
+      m.online = false;
+      m.enqueue('a');
+      await until(() => client.started['a'] != null);
+      client.started.remove('a')!.completeError(StateError('no route'));
+      await settle();
+      await settle();
+      expect(client.started, isEmpty);
+      expect(m.jobFor('a')!.phase, DownloadPhase.queued);
+      m.online = true;
+      await until(() => client.started['a'] != null);
+      client.finish('a');
+      await until(() => store.contains('a'));
+      expect(store.contains('a'), isTrue);
+    });
+  });
+
   group('over a real connection', () {
     late HttpServer server;
     late void Function(HttpRequest) answer;
