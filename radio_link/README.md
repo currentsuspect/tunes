@@ -9,6 +9,8 @@ are written down with [the game it was made for](https://github.com/currentsuspe
 - One song waits beside every station. While a chosen one is on its way, a station plays something that fits and is
   already on this computer. Songs are fetched from the box one at a time, so a phone always finds the other place free
   (`tunesd/src/ondemand.ts` allows two).
+- Another program can ask a station for a song with a drop in it, as Tunes has marked them in the lyrics
+  (`tunesd/src/beats.ts`), and keep it for a moment that deserves one.
 - Songs are kept in `~/.cache/radio-link`, 1.5 GB at most.
 
 It talks to a box on this computer (`--box`, `http://127.0.0.1:4780`). Signing in with an invite, for a computer without

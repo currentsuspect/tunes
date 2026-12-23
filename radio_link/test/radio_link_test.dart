@@ -305,6 +305,24 @@ void main() {
       expect(said.last.split('\t')[2], isNot(has.sha));
     });
 
+    test('a station can be asked for a song that hits', () async {
+      final said = <String>[];
+      final link = Link(
+        box: box,
+        dial: dial(),
+        diary: Diary(File('${dir.path}/h.jsonl')),
+        say: said.add,
+      );
+      await link.hear('hit\tgenre-r&b'); // only song 3 has a drop
+      expect(said.single, startsWith('hit\tgenre-r&b\t${sha(3)}\t'));
+      expect(File(said.single.split('\t')[3]).existsSync(), isTrue);
+      said.clear();
+      final before = asked;
+      await link.hear('hit\tgenre-house');
+      expect(said.single, startsWith('sorry\thit\tgenre-house\t'));
+      expect(asked, before); // and nothing is fetched to find that out
+    });
+
     test('what the box has on this computer needs no turn', () async {
       final near = Directory('${dir.path}/objects/00')
         ..createSync(recursive: true);
