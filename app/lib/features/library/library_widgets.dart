@@ -11,7 +11,7 @@ import '../../core/ui/download_button.dart';
 import '../../core/ui/generated_artwork.dart';
 import '../../core/ui/playing_bars.dart';
 import '../../core/ui/pressable.dart';
-import '../../core/ui/track_actions_sheet.dart';
+import '../../core/ui/queue_actions.dart';
 
 class TrackRow extends StatelessWidget {
   const TrackRow({
@@ -24,8 +24,6 @@ class TrackRow extends StatelessWidget {
     required this.onDownload,
     required this.offline,
     required this.artUrlFor,
-    this.onPlayNext,
-    this.onAddToQueue,
     this.onEdit,
   });
 
@@ -37,8 +35,6 @@ class TrackRow extends StatelessWidget {
   final VoidCallback onDownload;
   final bool offline;
   final String Function(String sha) artUrlFor;
-  final Future<void> Function()? onPlayNext;
-  final Future<void> Function()? onAddToQueue;
   final Future<void> Function({
     String? title,
     String? artist,
@@ -46,9 +42,6 @@ class TrackRow extends StatelessWidget {
     String? year,
   })?
   onEdit;
-
-  bool get _hasActions =>
-      onPlayNext != null && onAddToQueue != null && onEdit != null;
 
   @override
   Widget build(BuildContext context) {
@@ -66,24 +59,18 @@ class TrackRow extends StatelessWidget {
             child: PressRow(
               onTap: onTap,
               // Right-click is the long press of a mouse.
-              onSecondaryTap: _hasActions
-                  ? () => TrackActionsSheet.show(
-                      context,
-                      track: track,
-                      onPlayNext: onPlayNext!,
-                      onAddToQueue: onAddToQueue!,
-                      onEdit: onEdit!,
-                    )
-                  : null,
-              onLongPress: _hasActions
-                  ? () => TrackActionsSheet.show(
-                      context,
-                      track: track,
-                      onPlayNext: onPlayNext!,
-                      onAddToQueue: onAddToQueue!,
-                      onEdit: onEdit!,
-                    )
-                  : null,
+              onSecondaryTap: () => showTrackActions(
+                context,
+                player: player,
+                track: track,
+                onEdit: onEdit,
+              ),
+              onLongPress: () => showTrackActions(
+                context,
+                player: player,
+                track: track,
+                onEdit: onEdit,
+              ),
               child: LayoutBuilder(
                 builder: (context, box) {
                   final columns = box.maxWidth >= 760;

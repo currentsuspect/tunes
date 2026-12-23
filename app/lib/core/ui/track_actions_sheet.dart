@@ -13,8 +13,8 @@ import 'manual_find_sheet.dart';
 /// Long-press menu for a track row. Houses every per-track action
 /// the app supports today:
 ///
-/// - Play next (inserts at index 0 in the persistent queue)
-/// - Add to queue (appends to the persistent queue)
+/// - Play next (straight after the song on)
+/// - Add to queue (after everything already queued)
 /// - Edit info (writes to track_edits; local-wins across syncs)
 /// - Find manually (existing search-URL sheet for unenriched tracks)
 /// - Copy sha (so the user can patch enrich.json by hand)
@@ -28,7 +28,7 @@ class TrackActionsSheet extends StatelessWidget {
     required this.track,
     required this.onPlayNext,
     required this.onAddToQueue,
-    required this.onEdit,
+    this.onEdit,
     this.onAbout,
   });
 
@@ -38,14 +38,16 @@ class TrackActionsSheet extends StatelessWidget {
   final ManifestTrack track;
   final Future<void> Function() onPlayNext;
   final Future<void> Function() onAddToQueue;
-  final Future<void> Function() onEdit;
+
+  /// Null leaves the row out, where a list has no way to edit.
+  final Future<void> Function()? onEdit;
 
   static Future<void> show(
     BuildContext context, {
     required ManifestTrack track,
     required Future<void> Function() onPlayNext,
     required Future<void> Function() onAddToQueue,
-    required Future<void> Function() onEdit,
+    Future<void> Function()? onEdit,
   }) {
     // Read here, under the shell: the sheet's own route sits above it.
     final about = AboutNav.maybeOf(context);
@@ -107,7 +109,7 @@ class TrackActionsSheet extends StatelessWidget {
             _ActionRow(
               icon: Icons.play_arrow_rounded,
               label: 'Play next',
-              subtitle: 'Insert at the top of the queue',
+              subtitle: 'Straight after this song',
               onTap: () async {
                 Navigator.of(context).pop();
                 await onPlayNext();
@@ -130,21 +132,22 @@ class TrackActionsSheet extends StatelessWidget {
             _ActionRow(
               icon: Icons.queue_music_rounded,
               label: 'Add to queue',
-              subtitle: 'Append after the current queue',
+              subtitle: 'After everything already queued',
               onTap: () async {
                 Navigator.of(context).pop();
                 await onAddToQueue();
               },
             ),
-            _ActionRow(
-              icon: Icons.edit_rounded,
-              label: 'Edit info',
-              subtitle: 'Fix the title, artist, album, or year',
-              onTap: () async {
-                Navigator.of(context).pop();
-                await onEdit();
-              },
-            ),
+            if (onEdit case final edit?)
+              _ActionRow(
+                icon: Icons.edit_rounded,
+                label: 'Edit info',
+                subtitle: 'Fix the title, artist, album, or year',
+                onTap: () async {
+                  Navigator.of(context).pop();
+                  await edit();
+                },
+              ),
             _ActionRow(
               icon: Icons.search_rounded,
               label: 'Find manually',

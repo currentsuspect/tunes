@@ -7,6 +7,7 @@ import '../../core/data/queue_store.dart';
 import '../../core/nav/nav_controller.dart';
 import '../../core/net/tunes_client.dart';
 import '../../core/theme/tokens.dart';
+import '../../core/ui/queue_actions.dart';
 import '../../core/ui/cover_tint.dart';
 import '../../domain/artist_view.dart';
 import '../../domain/discography.dart';
@@ -224,7 +225,12 @@ class _ArtistPageState extends State<ArtistPage> {
                     : () => widget.player.playQueue(songs, 0),
                 onShuffle: songs.isEmpty
                     ? null
-                    : () => widget.player.shufflePlay(songs),
+                    // Their own songs, not the ones they are a guest on;
+                    // those only when there is nothing else of theirs.
+                    : () => widget.player.shufflePlay(
+                        lead.isEmpty ? songs : lead,
+                        goRound: true,
+                      ),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Space.lg),
@@ -244,6 +250,11 @@ class _ArtistPageState extends State<ArtistPage> {
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           onTap: () => widget.player.playQueue(top, i),
+                          onLongPress: () => showTrackActions(
+                            context,
+                            player: widget.player,
+                            track: t,
+                          ),
                           leading: SizedBox(
                             width: 76,
                             child: Row(

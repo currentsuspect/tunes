@@ -117,9 +117,7 @@ class _NowPlayingPageState extends State<NowPlayingPage> {
   }
 
   void _openQueue(BuildContext context) {
-    final qs = widget.queueStore;
-    if (qs == null) return;
-    QueueSheet.show(context, queueStore: qs, player: widget.player);
+    QueueSheet.show(context, player: widget.player);
   }
 
   /// Leaving the player for an artist or an album goes through the shell

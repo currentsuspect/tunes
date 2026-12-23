@@ -245,6 +245,35 @@ class ConnectPlayer extends TunePlayer {
     local.playQueue(tracks, startIndex);
   }
 
+  // Passed on whole: put together here from setShuffle and playQueue, it first
+  // shuffled the music that was on.
+  @override
+  void shufflePlay(List<ManifestTrack> tracks, {bool goRound = false}) {
+    if (tracks.isEmpty) return;
+    _endRemote();
+    local.shufflePlay(tracks, goRound: goRound);
+  }
+
+  @override
+  bool get goesRound => !isRemote && local.goesRound;
+
+  // Another device's queue cannot be changed from here; the menus say so
+  // (core/ui/queue_actions.dart).
+  @override
+  void setUpcoming(List<ManifestTrack> next) {
+    if (!isRemote) local.setUpcoming(next);
+  }
+
+  @override
+  void playNext(ManifestTrack track) {
+    if (!isRemote) local.playNext(track);
+  }
+
+  @override
+  void addToQueue(ManifestTrack track) {
+    if (!isRemote) local.addToQueue(track);
+  }
+
   @override
   Future<void> playHere() async {
     if (!isRemote) return;

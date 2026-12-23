@@ -12,6 +12,7 @@ import '../../core/data/settings_store.dart';
 import '../../core/net/tunes_client.dart';
 import '../../core/search/search_worker.dart';
 import '../../core/theme/looks.dart';
+import '../../core/ui/queue_actions.dart';
 import '../../core/ui/artwork.dart';
 import '../../core/ui/crayon_marks.dart';
 import '../../core/ui/get_status.dart';
@@ -706,6 +707,10 @@ class _SearchViewState extends State<SearchView> {
         final list = [for (final x in all) x.track];
         widget.player.playQueue(list, list.indexOf(t));
       },
+      onSecondaryTap: () =>
+          showTrackActions(context, player: widget.player, track: t),
+      onLongPress: () =>
+          showTrackActions(context, player: widget.player, track: t),
       borderRadius: BorderRadius.circular(RadiusTokens.control),
       child: Padding(
         padding: const EdgeInsets.symmetric(

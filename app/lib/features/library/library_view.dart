@@ -74,8 +74,7 @@ class _LibraryViewState extends State<LibraryView> {
   int get _heldCount =>
       widget.tracks.where((t) => widget.store.pathFor(t.sha) != null).length;
 
-  bool get _hasActions =>
-      widget.queueStore != null && widget.manifestStore != null;
+  bool get _canEdit => widget.manifestStore != null;
 
   List<ManifestTrack> get _filtered {
     final f = widget.filter.trim().toLowerCase();
@@ -278,31 +277,7 @@ class _LibraryViewState extends State<LibraryView> {
           onDownload: () => widget.onDownload(t),
           offline: widget.offline,
           artUrlFor: widget.artUrlFor,
-          onPlayNext: _hasActions
-              ? () async {
-                  final messenger = ScaffoldMessenger.of(context);
-                  final q = await widget.queueStore!.load();
-                  await widget.queueStore!.replace([
-                    t.sha,
-                    ...q.map((e) => e.track.sha),
-                  ]);
-                  if (!mounted) return;
-                  messenger.showSnackBar(
-                    SnackBar(content: Text('"${t.title}" will play next')),
-                  );
-                }
-              : null,
-          onAddToQueue: _hasActions
-              ? () async {
-                  final messenger = ScaffoldMessenger.of(context);
-                  await widget.queueStore!.append(t.sha);
-                  if (!mounted) return;
-                  messenger.showSnackBar(
-                    SnackBar(content: Text('"${t.title}" added to queue')),
-                  );
-                }
-              : null,
-          onEdit: _hasActions
+          onEdit: _canEdit
               ? ({
                   // Tri-state: a non-null value replaces the edit;
                   // a null (including empty string) clears the edit so
