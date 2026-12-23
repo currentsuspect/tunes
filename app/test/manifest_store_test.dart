@@ -554,4 +554,52 @@ void main() {
       expect(TunesManifest.fromJson({'tracks': []}).lean, isFalse);
     });
   });
+
+  test('a sync that changes nothing writes nothing', () async {
+    final db = _newDb();
+    addTearDown(db.close);
+    final store = ManifestStore(db);
+    ManifestTrack song(int i, {String? title}) => ManifestTrack(
+      sha: '$i',
+      size: 1000,
+      codec: 'flac',
+      sampleRate: 44100,
+      channels: 2,
+      bitrate: 950000,
+      durationMs: 120000,
+      title: title ?? 'Song $i',
+      artist: 'Artist',
+      album: 'Album',
+      year: '2024',
+      artSha: null,
+      releaseId: 'r',
+      trackNumber: i,
+      discNumber: null,
+      addedAt: DateTime.utc(2026, 12, 1),
+    );
+    TunesManifest list({String? third}) => _manifest(
+      tracks: [
+        for (var i = 0; i < 5; i++) song(i, title: i == 3 ? third : null),
+      ],
+      artists: [
+        ManifestArtist.fromJson({
+          'name': 'Artist',
+          'tags': ['trap'],
+        }),
+      ],
+    );
+    Future<int> writes(TunesManifest m) async {
+      Future<int> total() async =>
+          (await db.customSelect('SELECT total_changes() AS n').getSingle())
+              .read<int>('n');
+      final before = await total();
+      await store.apply(m);
+      return await total() - before;
+    }
+
+    expect(await writes(list()), greaterThan(5));
+    expect(await writes(list()), 0);
+    expect(await writes(list(third: 'New name')), greaterThan(0));
+    expect((await store.trackBySha('3')).title, 'New name');
+  });
 }
