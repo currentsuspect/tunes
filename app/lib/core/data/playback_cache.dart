@@ -8,6 +8,7 @@ import '../net/tunes_client.dart';
 import '../../domain/manifest.dart';
 import 'download_manager.dart';
 import 'download_store.dart';
+import 'index_file.dart';
 
 /// LRU file cache for streamed bytes.
 ///
@@ -34,7 +35,8 @@ class StreamCache {
   Map<String, int> _touched = {};
   DateTime? _persistedAt;
 
-  File get _accessFile => File('${store.dir.path}/access.json');
+  late final File _accessFile = File('${store.dir.path}/access.json');
+  late final IndexFile _access = IndexFile(_accessFile);
 
   Future<void> load() async {
     await store.load();
@@ -67,6 +69,14 @@ class StreamCache {
       _persist();
     }
     return path;
+  }
+
+  /// Whether a song is here, without counting as playing it. Asking used to
+  /// go through [pathFor], so checking a long queue made every song in it
+  /// look just played, and the sweep then threw out the wrong ones.
+  bool holds(String sha) {
+    final path = store.pathFor(sha);
+    return path != null && File(path).existsSync();
   }
 
   Future<void>? _sweeping;
@@ -128,10 +138,7 @@ class StreamCache {
   }
 
   Future<void> _persist() async {
-    try {
-      await store.dir.create(recursive: true);
-      await _accessFile.writeAsString(jsonEncode(_touched));
-    } catch (_) {}
+    await _access.write(jsonEncode(_touched));
   }
 }
 
@@ -197,7 +204,7 @@ class TrackResolver {
 
   /// Whether the bytes for [track] are already on this phone, either way.
   bool isLocal(ManifestTrack track) =>
-      store.pathFor(track.sha) != null || cache.pathFor(track.sha) != null;
+      store.pathFor(track.sha) != null || cache.holds(track.sha);
 
   /// Keep a copy of a track that is already playing, so the next play is a
   /// disk read. Idempotent: finished and in-flight shas are skipped.
@@ -269,11 +276,18 @@ class StreamFollower {
       _sha = current.sha;
       _started = false;
     }
-    if (_started || !playing || position < (afterFor?.call() ?? after)) return;
-    _started = true;
-    keep(current);
-    for (var i = index + 1; i <= index + ahead && i < queue.length; i++) {
-      if (_warmed.add(queue[i].sha)) warm(queue[i]);
+    if (!playing) return;
+    if (!_started) {
+      if (position < (afterFor?.call() ?? after)) return;
+      _started = true;
+      keep(current);
+    }
+    // Looked at every time, not once a song: "Play next", or the radio's pick,
+    // can arrive any time, and is the one that must be ready.
+    final coming = queue.skip(index + 1).take(ahead).toList();
+    _warmed.retainAll([for (final t in coming) t.sha]);
+    for (final t in coming) {
+      if (_warmed.add(t.sha)) warm(t);
     }
   }
 }

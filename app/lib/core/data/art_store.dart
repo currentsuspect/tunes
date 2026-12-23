@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 
+import 'index_file.dart';
 import '../net/tunes_client.dart';
 
 /// On-disk cover cache, keyed by art sha.
@@ -25,7 +26,8 @@ class ArtStore extends ChangeNotifier {
   final Map<String, String> _bySha = {};
   final Set<String> _inflight = {};
 
-  File get _indexFile => File('${dir.path}/art.json');
+  late final File _indexFile = File('${dir.path}/art.json');
+  late final IndexFile _index = IndexFile(_indexFile);
 
   bool contains(String sha) => _bySha.containsKey(sha);
 
@@ -169,12 +171,7 @@ class ArtStore extends ChangeNotifier {
     });
   }
 
-  Future<void> _persist() async {
-    try {
-      await dir.create(recursive: true);
-      await _indexFile.writeAsString(jsonEncode({'files': _bySha}));
-    } catch (_) {}
-  }
+  Future<void> _persist() => _index.write(jsonEncode({'files': _bySha}));
 
   @override
   void dispose() {

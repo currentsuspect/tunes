@@ -593,6 +593,8 @@ Future<void> main() async {
           remoteNow: remoteNow,
           localPlayer: player,
           library: library,
+          cachedPath: (sha) =>
+              streamCache.holds(sha) ? cacheStore.pathFor(sha) : null,
         ),
       ),
     ),
@@ -651,6 +653,7 @@ class TunesApp extends StatefulWidget {
     this.remoteNow,
     this.localPlayer,
     this.library,
+    this.cachedPath,
   });
 
   final TunesClient client;
@@ -678,6 +681,9 @@ class TunesApp extends StatefulWidget {
   final TunePlayer? localPlayer;
   final LibraryIndex? library;
 
+  /// Where a streamed song is kept on this device, or null when it is not.
+  final String? Function(String sha)? cachedPath;
+
   @override
   State<TunesApp> createState() => _TunesAppState();
 }
@@ -704,6 +710,7 @@ class _TunesAppState extends State<TunesApp> {
       store: widget.store,
       artStore: widget.artStore,
       pendingFile: File('${widget.store.dir.path}/downloads-pending.json'),
+      alreadyHere: widget.cachedPath,
     )..onSaved = (_) => widget.player.refreshSources();
   }
 
@@ -760,6 +767,7 @@ class _TunesAppState extends State<TunesApp> {
     accountSync: widget.accountSync,
     remoteNow: widget.remoteNow,
     localPlayer: widget.localPlayer,
+    cachedPath: widget.cachedPath,
     library: widget.library,
     client: widget.client,
     grants: widget.grants,
@@ -795,6 +803,7 @@ class AppShell extends StatefulWidget {
     this.remoteNow,
     this.localPlayer,
     this.library,
+    this.cachedPath,
   });
 
   final AccountSync? accountSync;
@@ -805,6 +814,9 @@ class AppShell extends StatefulWidget {
 
   /// Kept up to date with the library so another device's music can be named.
   final LibraryIndex? library;
+
+  /// Where a streamed song is kept on this device, or null when it is not.
+  final String? Function(String sha)? cachedPath;
 
   final TunesClient client;
 
@@ -1518,7 +1530,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   ///
   /// Null ends the queue in silence -- the setting is off, there is no
   /// library yet, or nothing is eligible. Offline the library is filtered to
-  /// what is downloaded, so radio never offers a track that cannot play.
+  /// what is on this device, downloaded or kept from streaming, so radio never
+  /// offers a track that cannot play.
   Future<ManifestTrack?> _pickRadio(ManifestTrack seed) async {
     DiagLog.log(
       'radio: asked after ${seed.title}, autoplay ${widget.settings.radioAutoplay}, '
@@ -1529,7 +1542,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (manifest == null || manifest.tracks.isEmpty) return null;
     final library = widget.reachability.offline
         ? manifest.tracks
-              .where((t) => widget.store.pathFor(t.sha) != null)
+              .where(
+                (t) =>
+                    widget.store.pathFor(t.sha) != null ||
+                    widget.cachedPath?.call(t.sha) != null,
+              )
               .toList()
         : manifest.tracks;
     if (library.isEmpty) return null;

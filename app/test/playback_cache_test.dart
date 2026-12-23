@@ -145,6 +145,18 @@ void main() {
       expect(warmed, ['b', 'c', 'd']);
     });
 
+    test('a song put next later on is warmed too', () {
+      tick(0, 9);
+      expect(warmed, ['b', 'c']);
+      f.tick(
+        queue: [q[0], q[3], q[1], q[2]],
+        index: 0,
+        position: const Duration(seconds: 60),
+        playing: true,
+      );
+      expect(warmed, ['b', 'c', 'd']);
+    });
+
     test('the end of the queue warms nothing past it', () {
       tick(3, 9);
       expect(kept, ['d']);
@@ -193,6 +205,32 @@ void main() {
         resolver.uriFor(track(c * 64, c));
       }
       expect(caching.jobs, isEmpty);
+    });
+
+    test('looking a queue over does not make its songs just played', () async {
+      final small = StreamCache(cacheStore, maxBytes: 150);
+      await small.load();
+      for (final sha in ['a' * 64, 'b' * 64]) {
+        final f = File(cacheStore.newPathFor(sha));
+        await f.parent.create(recursive: true);
+        await f.writeAsBytes(List.filled(100, 1));
+        await cacheStore.add(sha, f.path);
+      }
+      small.pathFor('a' * 64);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      small.pathFor('b' * 64); // the last one played
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final r = TrackResolver(
+        store: downloads,
+        cache: small,
+        caching: caching,
+        client: client,
+        grants: grants,
+      );
+      expect(r.isLocal(track('a' * 64, 'A')), isTrue);
+      await small.sweep();
+      expect(cacheStore.contains('b' * 64), isTrue);
+      expect(cacheStore.contains('a' * 64), isFalse);
     });
 
     test('a second play of a streamed track reads from disk', () async {
