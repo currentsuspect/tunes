@@ -6,6 +6,7 @@ import '../../core/data/playlist_store.dart';
 import '../../core/data/reachability.dart';
 import '../../core/nav/nav_controller.dart';
 import '../../core/theme/tokens.dart';
+import '../../core/ui/queue_actions.dart';
 import '../../core/ui/tunes_menu.dart';
 import '../../core/ui/artwork.dart';
 import '../../core/ui/collection_download.dart';
@@ -597,6 +598,12 @@ class _Row extends StatelessWidget {
           color: Tones.base,
           child: PressRow(
             onTap: onTap,
+            onSecondaryTap: t == null
+                ? null
+                : () => showTrackActions(context, player: player, track: t),
+            onLongPress: t == null
+                ? null
+                : () => showTrackActions(context, player: player, track: t),
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: Space.lg,

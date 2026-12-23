@@ -45,11 +45,38 @@ abstract class TunePlayer extends ChangeNotifier {
   /// What the Shuffle buttons call. They used to shuffle the list themselves
   /// and play it from the top, which left the shuffle switch off and the first
   /// song a coin flip nobody could repeat.
-  void shufflePlay(List<ManifestTrack> tracks) {
+  ///
+  /// With [goRound] these are the only songs wanted (an artist's): when all
+  /// have played they come round again in a new order, and the radio does not
+  /// take over. One song alone still ends like any queue.
+  void shufflePlay(List<ManifestTrack> tracks, {bool goRound = false}) {
     if (tracks.isEmpty) return;
     setShuffle(true);
     playQueue(tracks, Random().nextInt(tracks.length));
   }
+
+  /// Whether what is playing comes round again instead of ending (see
+  /// [shufflePlay]).
+  bool get goesRound => false;
+
+  /// The songs still to come, in the order they will play.
+  List<ManifestTrack> get upcoming =>
+      index < 0 || index >= queue.length ? const [] : queue.sublist(index + 1);
+
+  /// Makes [next] what is still to come: a song moved, taken out, put in, or
+  /// all of them cleared. What played and what is playing stay as they are.
+  void setUpcoming(List<ManifestTrack> next) {}
+
+  /// Plays [track] straight after the song on, or now when nothing is.
+  void playNext(ManifestTrack track) => current == null
+      ? playQueue([track], 0)
+      : setUpcoming([track, ...upcoming]);
+
+  /// Plays [track] after everything already queued. With nothing on it waits,
+  /// ready to play.
+  void addToQueue(ManifestTrack track) => current == null
+      ? restoreQueue([track], 0)
+      : setUpcoming([...upcoming, track]);
 
   void play();
   void pause();
@@ -209,6 +236,27 @@ class MediaKitTunePlayer extends TunePlayer {
   /// onto the copy (see [planSources]).
   List<String> _opened = const [];
 
+  /// The songs behind [_opened]: what the decoder will really play. [_queue]
+  /// runs ahead of it while a change is on its way.
+  List<ManifestTrack> _loaded = const [];
+
+  /// Counts openings, so one that was overtaken while its songs were being
+  /// signed never lands on top of the list chosen after it.
+  int _openings = 0;
+
+  /// The opening on its way, if any. The decoder still holds the list before
+  /// it, so what it reports is not about [_queue] and edits have to wait.
+  Future<void>? _opening;
+
+  /// Counts changes to what is to come; only the latest is worth making.
+  int _tailEdits = 0;
+
+  /// See [shufflePlay]: the songs to go round, or null.
+  List<ManifestTrack>? _round;
+
+  @override
+  bool get goesRound => (_round?.length ?? 0) > 1;
+
   Future<void> Function()? onFirstPlay;
 
   /// Optional side-effect hook fired after [playQueue] applies the new
@@ -230,6 +278,10 @@ class MediaKitTunePlayer extends TunePlayer {
   /// seconds after reopen. Every wrapper therefore adopts the process peer
   /// instead of creating its own; at most one mpv core ever exists here.
   static Player? _processPeer;
+
+  /// A stand-in decoder, so tests can see what would be heard.
+  @visibleForTesting
+  static void usePeer(Player? peer) => _processPeer = peer;
 
   /// The wrapper currently allowed to publish: at most one per process.
   ///
@@ -436,6 +488,7 @@ class MediaKitTunePlayer extends TunePlayer {
     if (tracks.isEmpty) return;
     final safeStart = startIndex.clamp(0, tracks.length - 1).toInt();
     _queue = List<ManifestTrack>.of(tracks);
+    _round = null;
     _index = safeStart;
     _canonical = List.of(_queue);
     _playing = false;
@@ -448,7 +501,7 @@ class MediaKitTunePlayer extends TunePlayer {
 
     final player = _player ?? _adoptPeer();
     DiagLog.log('player: restore ${_queue.length} at $at index $_index');
-    unawaited(_openQueue(player, _queue, _index, play: false));
+    unawaited(_openQueue(player, play: false));
     // Seek after opening rather than before: there is nothing to seek within
     // until the media is loaded. Tracked until it lands (see _pendingSeek):
     // the open reports zero meanwhile, and a seek issued before the decoder
@@ -482,6 +535,7 @@ class MediaKitTunePlayer extends TunePlayer {
     // order; we don't reorder for repeat.
     final safeStart = startIndex.clamp(0, tracks.length - 1).toInt();
     _canonical = List.of(tracks);
+    _round = null;
     final shuffled = _shuffle && tracks.length > 1;
     final ordered = shuffled
         ? _shuffledWithStart(tracks, safeStart)
@@ -500,7 +554,7 @@ class MediaKitTunePlayer extends TunePlayer {
     notifyListeners();
 
     final player = _player ?? _adoptPeer();
-    unawaited(_openQueue(player, ordered, _index, play: true));
+    unawaited(_openQueue(player, play: true));
     _applyPlaylistMode(player);
     _attachStreams(player);
   }
@@ -514,12 +568,21 @@ class MediaKitTunePlayer extends TunePlayer {
   /// It is only awaited when the first song has to stream. One that is on the
   /// phone starts at once and the rest are signed behind it; offline nothing
   /// is signed at all, since the round trip can only time out.
-  Future<void> _openQueue(
-    Player player,
-    List<ManifestTrack> tracks,
-    int index, {
-    required bool play,
-  }) async {
+  ///
+  /// It opens the queue as it stands once the songs are signed, so a shuffle
+  /// or a skip made meanwhile counts, and gives way to a later opening.
+  Future<void> _openQueue(Player player, {required bool play}) {
+    final mine = ++_openings;
+    late final Future<void> opening;
+    opening = _open(player, mine, play: play).whenComplete(() {
+      if (identical(_opening, opening)) _opening = null;
+    });
+    return _opening = opening;
+  }
+
+  Future<void> _open(Player player, int mine, {required bool play}) async {
+    final tracks = _queue;
+    final index = _index;
     final offline = isOffline?.call() ?? false;
     final startsLocal =
         index >= 0 &&
@@ -539,10 +602,12 @@ class MediaKitTunePlayer extends TunePlayer {
         }
       }
     }
-    final uris = [for (final t in tracks) trackUriFor(t)];
+    if (mine != _openings || _queue.isEmpty) return;
+    final uris = [for (final t in _queue) trackUriFor(t)];
     _opened = uris;
+    _loaded = _queue;
     await player.open(
-      Playlist([for (final u in uris) Media(u)], index: index),
+      Playlist([for (final u in uris) Media(u)], index: _index),
       play: play,
     );
   }
@@ -563,7 +628,7 @@ class MediaKitTunePlayer extends TunePlayer {
       unawaited(_reopenHere(player, _position));
       return;
     }
-    if (plan.rebuildTail) _rebuildTail(_queue);
+    if (plan.rebuildTail) _rebuildTail();
   }
 
   /// Opens the queue again where it is, picking up each song's best address,
@@ -580,7 +645,7 @@ class MediaKitTunePlayer extends TunePlayer {
       _lastSeekRetry = null;
       _seekRetries = 0;
     }
-    await _openQueue(player, _queue, _index, play: play ?? _playing);
+    await _openQueue(player, play: play ?? _playing);
     if (resume) unawaited(player.seek(at));
   }
 
@@ -710,7 +775,7 @@ class MediaKitTunePlayer extends TunePlayer {
       // Past the end with repeat off: the queue is spent. Radio may continue
       // it (appended, never reordered); otherwise it ends as before.
       final seed = current;
-      if (seed != null && onQueueEnded != null) {
+      if (seed != null && (onQueueEnded != null || goesRound)) {
         unawaited(_continueAfterEnd(seed));
         return;
       }
@@ -734,7 +799,7 @@ class MediaKitTunePlayer extends TunePlayer {
     if (_repeat != PlaybackRepeat.off) return;
     if (_queue.isEmpty || _index < _queue.length - 1) return;
     final seed = current;
-    if (seed == null || onQueueEnded == null) {
+    if (seed == null || (onQueueEnded == null && !goesRound)) {
       stop();
       return;
     }
@@ -758,16 +823,24 @@ class MediaKitTunePlayer extends TunePlayer {
     }
     _extending = true;
     try {
-      final pick = await onQueueEnded?.call(seed);
-      DiagLog.log('radio: pick after ${seed.title}: ${pick?.title ?? "none"}');
-      if (pick == null) {
+      final list = _openings;
+      final more = goesRound
+          ? anotherRound(_round!, (t) => t.sha == seed.sha, Random())
+          : [?await onQueueEnded?.call(seed)];
+      DiagLog.log(
+        'radio: after ${seed.title}: '
+        '${goesRound ? "round again" : more.firstOrNull?.title ?? "none"}',
+      );
+      // Something else was put on while it was choosing.
+      if (list != _openings) return;
+      if (more.isEmpty) {
         stop();
         return;
       }
-      final grown = [..._queue, pick];
-      _canonical = [..._canonical, pick];
+      final grown = [..._queue, ...more];
+      _canonical = [..._canonical, ...more];
+      _index = _queue.length;
       _queue = grown;
-      _index = grown.length - 1;
       _playing = true;
       _position = Duration.zero;
       _duration = Duration.zero;
@@ -777,7 +850,7 @@ class MediaKitTunePlayer extends TunePlayer {
       notifyListeners();
       // The peer always exists here: anything that ends had a decoder, and
       // adoption guarantees one per process. No null branch, no second peer.
-      await _openQueue(_player ?? _adoptPeer(), grown, _index, play: true);
+      await _openQueue(_player ?? _adoptPeer(), play: true);
     } finally {
       _extending = false;
     }
@@ -836,8 +909,18 @@ class MediaKitTunePlayer extends TunePlayer {
     if (index < 0 || index >= _queue.length) return;
     _claimLive();
     _clearPendingSeek();
-    player.jump(index);
+    // A change to the queue is still on its way to the decoder, so its entry
+    // here is some other song: open the queue at the one that was tapped.
+    final there =
+        _opening == null &&
+        index < _loaded.length &&
+        _loaded[index].sha == _queue[index].sha;
     _index = index;
+    if (there) {
+      player.jump(index);
+    } else {
+      unawaited(_openQueue(player, play: true));
+    }
     notifyListeners();
   }
 
@@ -864,7 +947,9 @@ class MediaKitTunePlayer extends TunePlayer {
     final player = _player;
     if (player == null) return;
     player.stop();
+    _openings++;
     _queue = const [];
+    _round = null;
     _index = -1;
     _playing = false;
     _position = Duration.zero;
@@ -1012,10 +1097,29 @@ class MediaKitTunePlayer extends TunePlayer {
   /// Plays [tracks] shuffled without first reordering a queue that is about to
   /// be replaced.
   @override
-  void shufflePlay(List<ManifestTrack> tracks) {
+  void shufflePlay(List<ManifestTrack> tracks, {bool goRound = false}) {
     if (tracks.isEmpty) return;
     _shuffle = true;
     playQueue(tracks, Random().nextInt(tracks.length));
+    if (goRound) _round = List.of(tracks);
+  }
+
+  @override
+  void setUpcoming(List<ManifestTrack> next) {
+    if (_index < 0 || _index >= _queue.length) return;
+    final queue = [..._queue.take(_index + 1), ...next];
+    _canonical = _shuffle
+        ? inOrderAfterEdit(_canonical, _queue, queue, _index, (t) => t.sha)
+        : queue;
+    _reorderFuture(queue);
+    notifyListeners();
+  }
+
+  @override
+  void addToQueue(ManifestTrack track) {
+    super.addToQueue(track);
+    // Restoring says nothing to the stored queue; this was the listener.
+    if (_queue.length == 1) onQueuePlayed?.call(_queue);
   }
 
   /// Serialises reorders, so two quick toggles apply in the order they were
@@ -1032,39 +1136,67 @@ class MediaKitTunePlayer extends TunePlayer {
     }
     _queue = next;
     onQueuePlayed?.call(next);
-    _rebuildTail(next);
+    _rebuildTail();
   }
 
-  /// Replaces every decoder entry after the song on with [next]'s, each at its
-  /// best address now. The song on is never touched.
-  void _rebuildTail(List<ManifestTrack> next) {
+  /// Makes the decoder's entries after the song on match [_queue]'s, each at
+  /// its best address now. The song on is never touched.
+  void _rebuildTail() {
     final player = _player;
     if (player == null) return;
+    final mine = ++_tailEdits;
     _reorderFlight = _reorderFlight.then((_) async {
-      // Read when the edit runs, not when it was asked for: an earlier edit in
-      // the flight may have moved on.
-      final keep = _index + 1;
-      final before = _opened.length;
-      if (keep > next.length || keep > before) return;
+      // A list still opening takes the queue as it is when it lands. Editing
+      // before that put the last list's songs behind the new one: an artist's
+      // Shuffle played one of theirs and went back to the old music.
+      await _opening?.catchError((_) {});
+      final list = _openings;
+      bool overtaken() => mine != _tailEdits || list != _openings;
+      if (overtaken()) return;
       try {
-        final tail = next.sublist(keep);
         if (!(isOffline?.call() ?? false)) {
-          await prepareQueue?.call(tail);
+          await prepareQueue?.call(upcoming);
         }
+        // Read after the wait: a song may have ended during it.
+        final keep = _index + 1;
+        if (overtaken() || keep < 1 || keep > _opened.length) return;
+        final tail = upcoming;
         final uris = [for (final t in tail) trackUriFor(t)];
+        if (listEquals(_opened.sublist(keep), uris)) return;
         // From the back, so no removal shifts the index of one still to go.
-        for (var i = before - 1; i >= keep; i--) {
+        for (var i = _opened.length - 1; i >= keep; i--) {
           await player.remove(i);
+          if (list != _openings) return;
+          _opened = _opened.sublist(0, i);
+          _loaded = _loaded.sublist(0, i);
         }
-        for (final u in uris) {
+        for (final (i, u) in uris.indexed) {
           await player.add(Media(u));
+          if (list != _openings) return;
+          _opened = [..._opened, u];
+          _loaded = [..._loaded, tail[i]];
         }
-        _opened = [..._opened.take(keep), ...uris];
       } catch (_) {
         // The decoder refusing an edit is no reason to stop the music: the
         // current song keeps playing and the next play rebuilds the queue.
       }
     });
+  }
+
+  /// The decoder moved on to [now] before a change to what is to come reached
+  /// it, so the song it started is not the one [_queue] has there. What is
+  /// heard is what is on: it goes in where it played, and the rest follows.
+  void _followDecoder(int now) {
+    if (now <= _index || now >= _loaded.length) return;
+    if (now < _queue.length && _queue[now].sha == _loaded[now].sha) return;
+    final started = _loaded.sublist(_index + 1, now + 1);
+    final rest = upcoming.toList();
+    for (final t in started) {
+      final at = rest.indexWhere((r) => r.sha == t.sha);
+      if (at >= 0) rest.removeAt(at);
+    }
+    _queue = [..._queue.take(_index + 1), ...started, ...rest];
+    onQueuePlayed?.call(_queue);
   }
 
   /// Decides whether a position report predates a restore seek that is still
@@ -1163,7 +1295,10 @@ class MediaKitTunePlayer extends TunePlayer {
         // move the index; our own stop()/halt() manage _queue themselves.
         if (pl.medias.isEmpty) return;
         if (_heldForNetwork) return;
+        // Still the list before the one being opened.
+        if (_opening != null) return;
         if (pl.index >= 0) {
+          _followDecoder(pl.index);
           if (pl.index != _index) {
             // A different track is playing -- skipped to, or arrived at on its
             // own. Either way the restart that armed the double press belongs

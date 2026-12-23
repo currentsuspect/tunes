@@ -1,28 +1,26 @@
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/audio/tune_player.dart';
-import '../../core/data/queue_store.dart';
 import '../../core/theme/tokens.dart';
 import '../../core/ui/radio_modes.dart';
 import '../../core/ui/generated_artwork.dart';
+import '../../domain/manifest.dart';
 
-/// Bottom sheet that shows the persistent play queue, lets the user
-/// drag-reorder tracks, and "play now" or remove individual entries.
+/// The queue as the player has it: what played, dimmed, what is on, and what
+/// is still to come, which can be moved, removed or cleared.
 ///
-/// Backed by [QueueStore] so changes survive restarts. The
-/// [TunePlayer] queue is a *projection* of this list; calling
-/// [TunePlayer.playQueue] starts playing the chosen entry.
+/// It reads and changes the player itself. It used to edit the stored copy of
+/// the queue, which the player only reads at launch, so nothing done here
+/// changed what played next.
 class QueueSheet extends StatefulWidget {
-  const QueueSheet({super.key, required this.queueStore, required this.player});
+  const QueueSheet({super.key, required this.player});
 
-  final QueueStore queueStore;
   final TunePlayer player;
 
-  static Future<void> show(
-    BuildContext context, {
-    required QueueStore queueStore,
-    required TunePlayer player,
-  }) {
+  static Future<void> show(BuildContext context, {required TunePlayer player}) {
     return showModalBottomSheet<void>(
       context: context,
       backgroundColor: Tones.surface,
@@ -32,7 +30,7 @@ class QueueSheet extends StatefulWidget {
           top: Radius.circular(RadiusTokens.card),
         ),
       ),
-      builder: (_) => QueueSheet(queueStore: queueStore, player: player),
+      builder: (_) => QueueSheet(player: player),
     );
   }
 
@@ -41,123 +39,137 @@ class QueueSheet extends StatefulWidget {
 }
 
 class _QueueSheetState extends State<QueueSheet> {
-  String? _activeSha;
+  static const _rowHeight = 68.0;
+
+  List<ManifestTrack> _queue = const [];
+  int _index = -1;
+  bool _shownCurrent = false;
 
   @override
   void initState() {
     super.initState();
-    widget.player.addListener(_onPlayerChange);
-    _refreshActive();
+    _queue = widget.player.queue;
+    _index = widget.player.index;
+    widget.player.addListener(_onPlayer);
   }
 
   @override
   void dispose() {
-    widget.player.removeListener(_onPlayerChange);
+    widget.player.removeListener(_onPlayer);
     super.dispose();
   }
 
-  void _onPlayerChange() {
-    _refreshActive();
+  /// The player speaks several times a second; only a different queue or song
+  /// is worth drawing.
+  void _onPlayer() {
+    final p = widget.player;
+    if (p.index == _index && listEquals(p.queue, _queue)) return;
+    setState(() {
+      _queue = p.queue;
+      _index = p.index;
+    });
   }
 
-  void _refreshActive() {
-    final active = widget.player.current?.sha;
-    if (active != _activeSha) {
-      setState(() => _activeSha = active);
-    }
-  }
-
-  Future<void> _reorder(List<QueueItem> next) async {
-    final ids = next.map((e) => e.id).toList();
-    await widget.queueStore.reorder(ids);
-  }
-
-  Future<void> _onRemove(QueueItem e) async {
-    await widget.queueStore.removeById(e.id);
+  /// Opens at the song on, not at the top of what has already played.
+  void _showCurrent(ScrollController c) {
+    if (_shownCurrent) return;
+    _shownCurrent = true;
+    if (_index < 1) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!c.hasClients) return;
+      c.jumpTo(min(_index * _rowHeight, c.position.maxScrollExtent));
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final player = widget.player;
+    final editable = player.remoteDeviceLabel == null;
+    final seen = <String, int>{};
+    final keys = [
+      for (final t in _queue)
+        ValueKey('${t.sha}-${seen[t.sha] = (seen[t.sha] ?? 0) + 1}'),
+    ];
     return DraggableScrollableSheet(
       initialChildSize: 0.85,
       minChildSize: 0.4,
       maxChildSize: 0.95,
       expand: false,
       builder: (context, scrollController) {
+        _showCurrent(scrollController);
         return SafeArea(
-          child: StreamBuilder<List<QueueItem>>(
-            stream: widget.queueStore.watch(),
-            builder: (context, snapshot) {
-              final entries = snapshot.data ?? const [];
-              return Column(
-                children: [
-                  _Header(
-                    onClose: () => Navigator.of(context).pop(),
-                    onClear: entries.isEmpty
-                        ? null
-                        : () => widget.queueStore.clear(),
-                  ),
-                  Divider(height: 1, thickness: 0.5, color: Tones.hairline),
-                  Expanded(
-                    child: entries.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(Space.xl),
-                              child: Text(
-                                'Queue is empty.\nTap a track in your '
-                                'library and choose "Add to queue" or '
-                                '"Play next".',
-                                textAlign: TextAlign.center,
-                                style: TypeScale.body,
-                              ),
-                            ),
-                          )
-                        : ReorderableListView.builder(
-                            scrollController: scrollController,
-                            padding: const EdgeInsets.symmetric(
-                              vertical: Space.sm,
-                            ),
-                            buildDefaultDragHandles: false,
-                            itemCount: entries.length,
-                            onReorderItem: (oldIndex, newIndex) {
-                              final next = [...entries];
-                              final moved = next.removeAt(oldIndex);
-                              next.insert(newIndex, moved);
-                              _reorder(next);
-                            },
-                            itemBuilder: (context, i) {
-                              final e = entries[i];
-                              return _QueueRow(
-                                key: ValueKey(e.id),
-                                index: i,
-                                entry: e,
-                                isActive: e.track.sha == _activeSha,
-                                onPlay: () {
-                                  final remaining = entries
-                                      .skip(i)
-                                      .map((x) => x.track)
-                                      .toList();
-                                  widget.player.playQueue(remaining, 0);
-                                  Navigator.of(context).pop();
-                                },
-                                onRemove: () => _onRemove(e),
-                              );
-                            },
+          child: Column(
+            children: [
+              _Header(
+                onClose: () => Navigator.of(context).pop(),
+                onClear: !editable || player.upcoming.isEmpty
+                    ? null
+                    : () => player.setUpcoming(const []),
+              ),
+              Divider(height: 1, thickness: 0.5, color: Tones.hairline),
+              Expanded(
+                child: _queue.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(Space.xl),
+                          child: Text(
+                            'Queue is empty.\nHold a song and choose '
+                            '"Add to queue" or "Play next".',
+                            textAlign: TextAlign.center,
+                            style: TypeScale.body,
                           ),
-                  ),
-                  Divider(height: 1, thickness: 0.5, color: Tones.hairline),
-                  // What happens when the queue runs out.
-                  const RadioModes(
-                    padding: EdgeInsets.fromLTRB(
-                      Space.lg,
-                      Space.md,
-                      Space.lg,
-                      Space.md,
-                    ),
-                  ),
-                ],
-              );
-            },
+                        ),
+                      )
+                    : ReorderableListView.builder(
+                        scrollController: scrollController,
+                        buildDefaultDragHandles: false,
+                        itemExtent: _rowHeight,
+                        itemCount: _queue.length,
+                        onReorderItem: (from, to) {
+                          final first = _index + 1;
+                          if (from < first) return;
+                          final next = [...player.upcoming];
+                          final moved = next.removeAt(from - first);
+                          next.insert(max(0, to - first), moved);
+                          player.setUpcoming(next);
+                        },
+                        itemBuilder: (context, i) {
+                          final first = _index + 1;
+                          return _QueueRow(
+                            key: keys[i],
+                            index: i,
+                            track: _queue[i],
+                            isActive: i == _index,
+                            played: i < _index,
+                            onPlay: () {
+                              player.playAt(i);
+                              Navigator.of(context).pop();
+                            },
+                            onRemove: !editable || i < first
+                                ? null
+                                : () => player.setUpcoming(
+                                    [...player.upcoming]..removeAt(i - first),
+                                  ),
+                          );
+                        },
+                      ),
+              ),
+              Divider(height: 1, thickness: 0.5, color: Tones.hairline),
+              // What happens when the queue runs out.
+              Padding(
+                padding: const EdgeInsets.all(Space.lg)
+                    .copyWith(top: Space.md, bottom: Space.md),
+                child: player.goesRound
+                    ? Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Then these songs again, in a new order.',
+                          style: TypeScale.caption,
+                        ),
+                      )
+                    : const RadioModes(),
+              ),
+            ],
           ),
         );
       },
@@ -202,82 +214,100 @@ class _QueueRow extends StatelessWidget {
   const _QueueRow({
     super.key,
     required this.index,
-    required this.entry,
+    required this.track,
     required this.isActive,
+    required this.played,
     required this.onPlay,
     required this.onRemove,
   });
 
   final int index;
-  final QueueItem entry;
+  final ManifestTrack track;
   final bool isActive;
+  final bool played;
   final VoidCallback onPlay;
-  final VoidCallback onRemove;
+
+  /// Null for what has played or is on: only what is to come can change.
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      color: isActive
-          ? Tones.primary.withValues(alpha: 0.08)
-          : Colors.transparent,
-      child: Row(
-        children: [
-          ReorderableDragStartListener(
-            index: index,
-            child: Padding(
-              padding: EdgeInsets.all(Space.md),
-              child: Icon(Icons.drag_handle_rounded, color: Tones.textMuted),
-            ),
-          ),
-          Expanded(
-            child: InkWell(
-              onTap: onPlay,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: Space.md),
-                child: Row(
-                  children: [
-                    GeneratedArtwork(
-                      title: entry.track.title,
-                      artist: entry.track.artistDisplay,
-                      size: 44,
-                    ),
-                    const SizedBox(width: Space.md),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            entry.track.title,
-                            style: TypeScale.body.copyWith(
-                              fontWeight: isActive
-                                  ? FontWeight.w600
-                                  : FontWeight.w400,
-                              color: isActive ? Tones.primary : Tones.text,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            entry.track.artistDisplay,
-                            style: TypeScale.caption,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
+    return Opacity(
+      opacity: played ? 0.5 : 1,
+      child: Container(
+        color: isActive
+            ? Tones.primary.withValues(alpha: 0.08)
+            : Colors.transparent,
+        child: Row(
+          children: [
+            if (onRemove == null)
+              const SizedBox(width: Space.md * 2 + 24)
+            else
+              ReorderableDragStartListener(
+                index: index,
+                child: Padding(
+                  padding: EdgeInsets.all(Space.md),
+                  child: Icon(
+                    Icons.drag_handle_rounded,
+                    color: Tones.textMuted,
+                  ),
+                ),
+              ),
+            Expanded(
+              child: InkWell(
+                onTap: onPlay,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: Space.md),
+                  child: Row(
+                    children: [
+                      GeneratedArtwork(
+                        title: track.title,
+                        artist: track.artistDisplay,
+                        size: 44,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: Space.md),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              track.title,
+                              style: TypeScale.body.copyWith(
+                                fontWeight: isActive
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: isActive ? Tones.primary : Tones.text,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              track.artistDisplay,
+                              style: TypeScale.caption,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          IconButton(
-            onPressed: onRemove,
-            icon: Icon(Icons.close_rounded, color: Tones.textMuted, size: 20),
-            tooltip: 'Remove from queue',
-          ),
-          const SizedBox(width: Space.sm),
-        ],
+            if (onRemove != null)
+              IconButton(
+                onPressed: onRemove,
+                icon: Icon(
+                  Icons.close_rounded,
+                  color: Tones.textMuted,
+                  size: 20,
+                ),
+                tooltip: 'Remove from queue',
+              ),
+            const SizedBox(width: Space.sm),
+          ],
+        ),
       ),
     );
   }

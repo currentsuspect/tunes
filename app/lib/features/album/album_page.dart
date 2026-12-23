@@ -12,6 +12,7 @@ import '../../core/nav/nav_controller.dart';
 import '../../core/data/gets.dart';
 import '../../core/theme/looks.dart';
 import '../../core/theme/tokens.dart';
+import '../../core/ui/queue_actions.dart';
 import '../../core/ui/artwork.dart';
 import '../../core/ui/crayon_marks.dart';
 import '../../core/ui/get_status.dart';
@@ -953,6 +954,10 @@ class _AlbumTrackRow extends StatelessWidget {
         final active = player.current?.sha == track.sha;
         return PressRow(
           onTap: onPlay,
+          onSecondaryTap: () =>
+              showTrackActions(context, player: player, track: track),
+          onLongPress: () =>
+              showTrackActions(context, player: player, track: track),
           borderRadius: BorderRadius.circular(RadiusTokens.control),
           child: Padding(
             padding: const EdgeInsets.symmetric(

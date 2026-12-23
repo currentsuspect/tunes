@@ -2626,11 +2626,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             volume: widget.settings.volume,
             onVolume: (v) => unawaited(widget.settings.setVolume(v)),
             onOpenNowPlaying: _openNowPlaying,
-            onQueue: () => QueueSheet.show(
-              context,
-              queueStore: widget.queueStore,
-              player: widget.player,
-            ),
+            onQueue: () => QueueSheet.show(context, player: widget.player),
             statusBuilder: (context) => SourceTag(
               player: widget.player,
               held:
