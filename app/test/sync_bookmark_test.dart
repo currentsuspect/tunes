@@ -40,14 +40,14 @@ void main() {
     final dir = await Directory.systemTemp.createTemp('bookmark');
     addTearDown(() => dir.delete(recursive: true));
     final file = SyncBookmarkFile(dir);
-    expect(await file.read(), isNull);
-    await file.write(mark());
-    final kept = await SyncBookmarkFile(dir).read();
+    expect(file.read(), isNull);
+    file.write(mark());
+    final kept = SyncBookmarkFile(dir).read();
     expect(kept!.toJson(), mark().toJson());
-    await file.clear();
-    expect(await file.read(), isNull);
-    await file.clear();
+    file.clear();
+    expect(file.read(), isNull);
+    file.clear();
     await File('${dir.path}/synced.json').writeAsString('{"songs": 3');
-    expect(await file.read(), isNull);
+    expect(file.read(), isNull);
   });
 }

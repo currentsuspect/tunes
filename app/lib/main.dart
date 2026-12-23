@@ -1636,7 +1636,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // is waiting on.
     unawaited(widget.auth.accessToken());
     await _hydrateFromStore();
-    await _openBookmark();
+    _openBookmark();
     if (mounted) await _sync();
     // Last, and not awaited by anything. The library is what the app is for;
     // an update notice is worth exactly as much attention as is left over.
@@ -1645,8 +1645,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   /// Where the last launch left off, when the library on the phone is still
   /// the one it was written for.
-  Future<void> _openBookmark() async {
-    final kept = await _bookmark.read();
+  void _openBookmark() {
+    final kept = _bookmark.read();
     final holds =
         kept?.holds(
           server: widget.client.baseUrl,
@@ -1822,7 +1822,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       }
       if (raw != null && mounted) {
         var applyOk = false;
-        await _bookmark.clear();
+        _bookmark.clear();
         try {
           await widget.manifestStore.apply(raw);
           applyOk = true;
@@ -1972,7 +1972,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// then is the sync whole, and written down for the next launch.
   Future<void> _finishSync(TunesManifest raw, SyncBookmark? bookmark) async {
     if (raw.lean && !await _fetchChangedLyrics(raw)) return;
-    if (bookmark != null) await _bookmark.write(bookmark);
+    if (bookmark != null) _bookmark.write(bookmark);
   }
 
   /// The words of the songs whose lyrics changed since this phone last had
