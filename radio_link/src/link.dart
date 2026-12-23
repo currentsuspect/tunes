@@ -42,6 +42,20 @@ class Link {
   static String line(List<Object?> words) =>
       words.map((w) => '${w ?? ''}'.replaceAll(_gaps, ' ').trim()).join('\t');
 
+  static String? _drops(ManifestTrack t) =>
+      _drop.firstMatch(t.lyrics ?? '')?.group(1);
+
+  /// Whether a song hits somewhere with room for a few seconds before it, and
+  /// for some music after it.
+  static bool hits(ManifestTrack t) =>
+      _drops(t)
+          ?.split(',')
+          .map(int.tryParse)
+          .any(
+            (d) => d != null && d >= 5000 && d + 15000 < (t.durationMs ?? 0),
+          ) ??
+      false;
+
   void introduce() {
     say(line(['hello', 1, 'Tunes']));
     for (final s in dial.stations) {
@@ -49,7 +63,7 @@ class Link {
     }
     for (final t in dial.manifest.tracks) {
       // Last, where it hits, in milliseconds (tunesd beats.ts)
-      final drops = _drop.firstMatch(t.lyrics ?? '')?.group(1);
+      final drops = _drops(t);
       say(
         line([
           'song',
@@ -71,6 +85,9 @@ class Link {
       switch (w) {
         case ['next', final id]:
           await _answer(id);
+        case ['hit', final id]:
+          final (song: t, :file) = await _hit(id);
+          say(line(['hit', id, t.sha, file.path]));
         case ['play', final sha]:
           final t = dial.bySha[sha];
           if (t == null) throw StateError('there is no such song');
@@ -123,6 +140,20 @@ class Link {
     }
     say(line(['next', id, got.song.sha, got.file.path]));
     unawaited(_prepare(s)); // the one after it, while this one plays
+  }
+
+  /// A song with a drop, to be kept for a moment that deserves one. First from
+  /// what can be had at once; only when there is none is one fetched.
+  Future<_Fetched> _hit(String id) async {
+    final s = dial.station(id);
+    if (s == null) throw StateError('there is no such station');
+    final waits = {for (final c in _chosen.values) c.sha};
+    bool fits(ManifestTrack t) => hits(t) && !waits.contains(t.sha);
+    final t =
+        dial.meanwhile(s, (t) => fits(t) && box.quick(t)) ??
+        dial.meanwhile(s, fits);
+    if (t == null) throw StateError('nothing here hits');
+    return (song: t, file: await box.song(t));
   }
 
   Future<void> _prepare(Station s, [ManifestTrack? first]) async {
