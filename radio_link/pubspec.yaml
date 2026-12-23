@@ -1,0 +1,9 @@
+name: radio_link
+description: Plays Tunes on another program's radio, over its standard input and output.
+publish_to: none
+environment:
+  sdk: ^3.8.0
+dependencies:
+  sqlite3: ^2.4.0
+dev_dependencies:
+  test: ^1.25.0
