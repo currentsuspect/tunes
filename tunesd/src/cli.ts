@@ -1366,15 +1366,20 @@ async function main(): Promise<void> {
     const manifestBuilder = async () => {
       const metaBySha = state.allSeenMeta();
       const objects = await store.listObjects();
-      const artistNames = new Set([...artists.keys(), ...artistMeta.keys()]);
+      // Last.fm's tags where we have them; what Genius says of their songs
+      // where we do not.
+      const fromSongs = about.genres();
+      const artistNames = new Set([...artists.keys(), ...artistMeta.keys(), ...fromSongs.keys()]);
       const artistList = [...artistNames].map((name) => {
         const meta = artistMeta.get(name);
+        const tagged = meta ? genresFromTags(meta.tags) : [];
+        const genres = tagged.length > 0 ? tagged : fromSongs.get(name) ?? [];
         return {
           name,
           artSha: artists.get(name) ?? null,
           ...(meta && meta.tags.length > 0 ? { tags: meta.tags } : {}),
           ...(meta && meta.listeners != null ? { listeners: meta.listeners } : {}),
-          ...(meta && meta.tags.length > 0 ? { genres: genresFromTags(meta.tags) } : {}),
+          ...(genres.length > 0 ? { genres } : {}),
         };
       });
       const enrichForManifest = new Map<string, TrackEnrichment>();
@@ -1465,17 +1470,18 @@ async function main(): Promise<void> {
         log.warn({ event: "WATERMARK_SAVE_FAILED", err: String(e).slice(0, 160) });
       }
     };
-    let lastIntegrity: string | null = null;
+    // The integrity covers songs and albums. Artists' genres can change alone.
+    let lastPublished: string | null = null;
 
     const channelIds = channels.map((c) => String(c.id));
     const publishNow = async (): Promise<void> => {
       if (!env.publishUrl || !env.publishKey) return;
       try {
         const manifest = await manifestBuilder();
-        const integrity = (manifest as { integrity?: unknown }).integrity ?? null;
+        const shape = manifest.integrity + JSON.stringify(manifest.artists.map((a) => [a.name, a.genres?.map((g) => g.name)]));
         if (rowsSince !== null && Date.now() - fullSentAt >= FULL_EVERY_MS) rowsSince = null;
         const { rows, watermark } = selectNewRows(state.sightingsFor(channelIds), rowsSince);
-        const manifestChanged = typeof integrity === "string" && integrity !== lastIntegrity;
+        const manifestChanged = shape !== lastPublished;
         if (rows.length === 0 && !manifestChanged) return;
         const done = await publishCloud({
           url: env.publishUrl,
@@ -1491,7 +1497,7 @@ async function main(): Promise<void> {
           rowsSince = watermark;
           if (wasFull) fullSentAt = Date.now();
           if (moved || wasFull) await saveWatermark();
-          if (manifestChanged && typeof integrity === "string") lastIntegrity = integrity;
+          if (manifestChanged) lastPublished = shape;
         }
       } catch (e) {
         log.warn({ event: "PUBLISH_FAILED", err: String(e).slice(0, 200) });
