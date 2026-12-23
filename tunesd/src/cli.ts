@@ -1,3 +1,4 @@
+import { artistNeeds } from "./artistlookup.js";
 import { genresFromTags } from "./genres.js";
 import { archiveAll, evictable, liveShas, needsArchive } from "./archive.js";
 import { completeAlbums, partialAlbums } from "./complete.js";
@@ -83,6 +84,9 @@ function readSession(path: string): string {
     return "";
   }
 }
+
+/** How often the big lookup files are written while passes fill them. */
+const SAVE_EVERY_MS = 15_000;
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
@@ -360,7 +364,7 @@ async function main(): Promise<void> {
     // pass's song, album, artist and person pages.
     let aboutTracks: AboutTrack[] = [];
     const about = new AboutService(
-      await new AboutStore(join(env.dataDir, "about.json")).load(),
+      await new AboutStore(join(env.dataDir, "about.json"), SAVE_EVERY_MS).load(),
       new GeniusAboutClient(),
       () => aboutTracks,
       log
@@ -378,7 +382,7 @@ async function main(): Promise<void> {
         aboutPassRunning = false;
       }
     };
-    const lyricStore = (await new LyricStore(join(env.dataDir, "lyrics.json")).load()).useBeats(beatStore);
+    const lyricStore = (await new LyricStore(join(env.dataDir, "lyrics.json"), SAVE_EVERY_MS).load()).useBeats(beatStore);
     const lrclib = new LrclibClient();
     const lyricChain = new LyricChain(lrclib, new NeteaseClient(), new GeniusClient());
 
@@ -504,14 +508,14 @@ async function main(): Promise<void> {
         // a name with a photo whose Last.fm row never matched ("Beyoncé
         // Knowles" answers as Beyoncé) was asked again every pass, 27 names
         // ~600 times a day each (24 Oct).
-        const metaMissedAt = artistMisses.get(`lastfm:${name}`);
-        const metaMissed =
-          metaMissedAt != null && Date.now() - Date.parse(metaMissedAt) < WEEK_MS;
-        const haveMeta = artistMeta.has(name) || metaMissed || !lastfm;
-        if (havePicture && haveMeta) continue;
-        const missedAt = artistMisses.get(name);
-        if (missedAt != null && Date.now() - Date.parse(missedAt) < WEEK_MS && haveMeta) continue;
-        const pictureMissed = missedAt != null && Date.now() - Date.parse(missedAt) < WEEK_MS;
+        const needs = artistNeeds({
+          havePicture,
+          haveMeta: artistMeta.has(name),
+          pictureMissedAt: artistMisses.get(name),
+          metaMissedAt: artistMisses.get(`lastfm:${name}`),
+          metaCanBeAsked: lastfm != null && !lastfm.resting,
+        });
+        if (!needs.picture && !needs.meta) continue;
 
         let resolved = havePicture;
         let couldNotLook = false;
@@ -519,7 +523,7 @@ async function main(): Promise<void> {
         // Tags and popularity from Last.fm. Only accepted when the row it
         // answered with is actually this artist: asked for "Len" it returns the
         // 90s Canadian band, and asked for "Travis Scott" a near-namesake.
-        if (!haveMeta && lastfm) {
+        if (needs.meta && lastfm) {
           try {
             const info = await lastfm.artistInfo(name);
             if (info != null) {
@@ -545,12 +549,11 @@ async function main(): Promise<void> {
               log.warn({ event: "LASTFM_UNAVAILABLE", err: String(e) });
               lastfmReported = true;
             }
-            couldNotLook = true;
           }
         }
 
         // The picture was looked for this week and nobody had one.
-        if (!resolved && pictureMissed) continue;
+        if (!resolved && !needs.picture) continue;
 
         if (!resolved && spotify) {
           try {
@@ -1768,6 +1771,7 @@ async function main(): Promise<void> {
           artist: t.primaryArtist ?? t.artist,
           album: t.album,
           durationMs: t.durationMs,
+          addedAt: t.addedAt,
         }));
         const r = await runLyricPass({
           tracks: targets,
@@ -1775,7 +1779,7 @@ async function main(): Promise<void> {
           client: lyricChain,
           limit: 40,
         });
-        if (r.found > 0 || r.none > 0 || r.upgraded > 0 || r.stoppedEarly) {
+        if (r.found > 0 || r.none > 0 || r.upgraded > 0 || r.partly || r.stoppedEarly) {
           log.info({ event: "LYRICS_PASS", ...r });
         }
       } catch (e) {

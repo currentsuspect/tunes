@@ -46,6 +46,8 @@ export interface LyricRecord {
   sourceId?: string | null;
   /** [kLyricChain] at the last lookup; absent means 1, LRCLIB alone. */
   chain?: number;
+  /** When it was last asked about while one of the sources was down. */
+  partlyAt?: string;
 }
 
 interface LyricFile {
@@ -56,6 +58,9 @@ interface LyricFile {
 /** A song LRCLIB had nothing for is asked about again after this long. */
 export const kRetryNoneAfterMs = 7 * 24 * 60 * 60 * 1000;
 
+/** A song asked about while a source was down is asked again after this. */
+export const kRetryPartlyAfterMs = 24 * 60 * 60 * 1000;
+
 /** Larger than any real lyric by a wide margin; a bound, not a target. */
 export const kMaxLyricChars = 64 * 1024;
 
@@ -63,7 +68,15 @@ export class LyricStore {
   private data: LyricFile = { schema: 1, tracks: {} };
   private writing: Promise<void> = Promise.resolve();
 
-  constructor(private readonly path: string) {}
+  /** Words with their beats written in, until either changes. */
+  private readonly worded = new Map<string, { text: string; beats: ReturnType<BeatStore["get"]>; lyrics: string }>();
+  private savedAt = 0;
+  private saving: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly path: string,
+    private readonly saveEveryMs = 0,
+  ) {}
 
   async load(): Promise<LyricStore> {
     try {
@@ -95,7 +108,13 @@ export class LyricStore {
     const out = new Map<string, { lyrics: string; source: Exclude<LyricSource, "none"> }>();
     for (const [sha, r] of Object.entries(this.data.tracks)) {
       if (r.text && r.source !== "none") {
-        out.set(sha, { lyrics: withBeats(r.text, this.beats?.get(sha) ?? null), source: r.source });
+        const beats = this.beats?.get(sha) ?? null;
+        let w = this.worded.get(sha);
+        if (!w || w.text !== r.text || w.beats !== beats) {
+          w = { text: r.text, beats, lyrics: withBeats(r.text, beats) };
+          this.worded.set(sha, w);
+        }
+        out.set(sha, { lyrics: w.lyrics, source: r.source });
       }
     }
     return out;
@@ -157,7 +176,7 @@ export class LyricStore {
     const haveTiming = have?.timing ?? (have?.text ? (/^\[\d+:\d/m.test(have.text) ? "line" : "plain") : undefined);
     if (found && have?.text && rank(found.timing) < rank(haveTiming)) found = null;
     if (!found && have?.text) {
-      this.data.tracks[sha] = { ...have, timing: haveTiming, checkedAt: stamp, chain: kLyricChain };
+      this.data.tracks[sha] = { ...have, timing: haveTiming, checkedAt: stamp, chain: kLyricChain, partlyAt: undefined };
     } else if (found) {
       const same = have?.text === found.text;
       this.data.tracks[sha] = {
@@ -183,7 +202,23 @@ export class LyricStore {
         chain: kLyricChain,
       };
     }
-    await this.persist();
+    await this.persistSoon();
+  }
+
+  /**
+   * Nothing found, but not every source could be asked. Not "no lyrics
+   * exist": only a reason to let the songs behind it have their turn. Two
+   * songs only Genius might know held up 2,000 others for three weeks, first
+   * in every pass while Genius was refusing (24 Dec).
+   */
+  async setPartly(sha: string, now = new Date()): Promise<void> {
+    const have = this.data.tracks[sha];
+    if (have?.source === "user") return;
+    const stamp = now.toISOString();
+    this.data.tracks[sha] = have
+      ? { ...have, partlyAt: stamp }
+      : { text: null, source: "none", lrclibId: null, updatedAt: stamp, checkedAt: null, partlyAt: stamp };
+    await this.persistSoon();
   }
 
   /**
@@ -195,6 +230,7 @@ export class LyricStore {
     const r = this.data.tracks[sha];
     if (!r) return 0;
     if (r.source === "user") return null;
+    if (r.partlyAt && now - Date.parse(r.partlyAt) < kRetryPartlyAfterMs) return null;
     const older = (r.chain ?? 1) < kLyricChain;
     if (r.source === "none") {
       if (older) return 0;
@@ -225,7 +261,21 @@ export class LyricStore {
     }
   }
 
+  /** Written now, or when [saveEveryMs] has passed since the last time: the
+   * file is over 20 MB, and a pass changes forty songs of it. What a crash
+   * loses is a few lookups. A listener's own words never wait. */
+  private persistSoon(): Promise<void> {
+    const wait = this.savedAt + this.saveEveryMs - Date.now();
+    if (wait <= 0) return this.persist();
+    this.saving ??= setTimeout(() => void this.persist().catch(() => undefined), wait);
+    this.saving.unref?.();
+    return Promise.resolve();
+  }
+
   private persist(): Promise<void> {
+    if (this.saving) clearTimeout(this.saving);
+    this.saving = null;
+    this.savedAt = Date.now();
     // Serialised: two writes at once would race on the temp file.
     this.writing = this.writing.then(async () => {
       await mkdir(dirname(this.path), { recursive: true });
@@ -243,6 +293,8 @@ export interface LyricTarget {
   artist: string;
   album: string;
   durationMs: number | null;
+  /** When it joined the library: the newest are asked about first. */
+  addedAt?: string | null;
 }
 
 /**
@@ -266,7 +318,7 @@ export async function runLyricPass(opts: {
   retryGapMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-}): Promise<{ found: number; none: number; upgraded: number; stoppedEarly: boolean }> {
+}): Promise<{ found: number; none: number; upgraded: number; partly?: number; stoppedEarly: boolean }> {
   const limit = opts.limit ?? 25;
   const gap = opts.gapMs ?? 1000;
   const attempts = opts.attempts ?? 3;
@@ -276,12 +328,14 @@ export async function runLyricPass(opts: {
   const queue = opts.tracks
     .map((t) => ({ t, p: opts.store.lookupPriority(t.sha, now()) }))
     .filter((x): x is { t: LyricTarget; p: 0 | 1 } => x.p !== null)
-    .sort((a, b) => a.p - b.p)
+    .sort((a, b) => a.p - b.p || (b.t.addedAt ?? "").localeCompare(a.t.addedAt ?? ""))
     .slice(0, limit);
   let found = 0;
   let none = 0;
   let upgraded = 0;
+  let partly = 0;
   let failedInARow = 0;
+  const result = (stoppedEarly: boolean) => ({ found, none, upgraded, ...(partly > 0 ? { partly } : {}), stoppedEarly });
   for (const [n, { t, p }] of queue.entries()) {
     if (n > 0) await sleep(gap);
     let answer: ChainAnswer = { found: null, complete: false };
@@ -292,14 +346,20 @@ export async function runLyricPass(opts: {
         album: t.album,
         durationMs: t.durationMs,
       });
-      if (answer.found || answer.complete) break;
+      if (answer.found || answer.complete || answer.mostly) break;
       // LRCLIB in particular answers "503, retry in a moment" now and then,
       // and the next request is fine.
       if (attempt < attempts - 1) await sleep(retryGap * (attempt + 1));
     }
+    if (!answer.found && answer.mostly) {
+      failedInARow = 0;
+      await opts.store.setPartly(t.sha, new Date(now()));
+      partly += 1;
+      continue;
+    }
     if (!answer.found && !answer.complete) {
       failedInARow += 1;
-      if (failedInARow >= 2) return { found, none, upgraded, stoppedEarly: true };
+      if (failedInARow >= 2) return result(true);
       continue;
     }
     failedInARow = 0;
@@ -311,5 +371,5 @@ export async function runLyricPass(opts: {
     } else if (after) found += 1;
     else none += 1;
   }
-  return { found, none, upgraded, stoppedEarly: false };
+  return result(false);
 }

@@ -12,8 +12,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { sameSong, type Ours } from "./lyricsources.js";
 
-const UA =
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
+import { geniusBackoff, type Backoff } from "./backoff.js";
+import { GENIUS_UA } from "./lyricsources.js";
 
 /** Long write-ups are cut here; the page offers Read more on Genius. */
 const kMaxDescription = 2400;
@@ -127,13 +127,33 @@ export function songAboutFrom(s: Raw): SongAbout {
 }
 
 export class GeniusAboutClient {
-  constructor(private readonly fetcher: typeof fetch = fetch) {}
+  constructor(
+    private readonly fetcher: typeof fetch = fetch,
+    private readonly backoff: Backoff = geniusBackoff,
+  ) {}
+
+  /** Whether Genius is being left alone after refusing (backoff.ts). */
+  get resting(): boolean {
+    return this.backoff.resting;
+  }
 
   private async get(path: string): Promise<Raw | null> {
+    if (this.backoff.resting) throw new GeniusUnavailable("genius is being left alone");
+    try {
+      const answer = await this.ask(path);
+      this.backoff.worked();
+      return answer;
+    } catch (e) {
+      this.backoff.failed();
+      throw e;
+    }
+  }
+
+  private async ask(path: string): Promise<Raw | null> {
     let res: Response;
     try {
       res = await this.fetcher(`https://genius.com/api${path}`, {
-        headers: { "User-Agent": UA, Accept: "application/json" },
+        headers: { "User-Agent": GENIUS_UA, Accept: "application/json" },
         signal: AbortSignal.timeout(20_000),
       });
     } catch (e) {
@@ -215,7 +235,13 @@ interface AboutFile {
 export class AboutStore {
   private data: AboutFile = { songs: {}, albums: {}, artists: {} };
 
-  constructor(private readonly file: string) {}
+  private savedAt = 0;
+  private saving: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly file: string,
+    private readonly saveEveryMs = 0,
+  ) {}
 
   async load(): Promise<this> {
     try {
@@ -227,7 +253,20 @@ export class AboutStore {
     return this;
   }
 
-  private async save(): Promise<void> {
+  /** At most every [saveEveryMs]: the file is 8 MB and a pass changes twenty
+   * songs of it. */
+  private save(): Promise<void> {
+    const wait = this.savedAt + this.saveEveryMs - Date.now();
+    if (wait <= 0) return this.write();
+    this.saving ??= setTimeout(() => void this.write().catch(() => undefined), wait);
+    this.saving.unref?.();
+    return Promise.resolve();
+  }
+
+  private async write(): Promise<void> {
+    if (this.saving) clearTimeout(this.saving);
+    this.saving = null;
+    this.savedAt = Date.now();
     await mkdir(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.tmp`;
     await writeFile(tmp, JSON.stringify(this.data));

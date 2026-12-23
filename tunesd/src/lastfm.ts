@@ -7,6 +7,7 @@
  *
  * Inert without TUNESD_LASTFM_KEY — the client is simply not constructed.
  */
+import { Backoff } from "./backoff.js";
 
 /**
  * Last.fm could not be consulted, as opposed to Last.fm having no match.
@@ -99,8 +100,14 @@ export class LastfmClient {
   constructor(
     private readonly apiKey: string,
     private readonly userAgent: string,
-    private readonly fetcher: typeof fetch = fetch
+    private readonly fetcher: typeof fetch = fetch,
+    private readonly backoff: Backoff = new Backoff()
   ) {}
+
+  /** Whether Last.fm is being left alone after refusing (backoff.ts). */
+  get resting(): boolean {
+    return this.backoff.resting;
+  }
 
   /** Last.fm asks for no more than ~5 requests/second from one IP. */
   private async rateLimit(): Promise<void> {
@@ -111,6 +118,18 @@ export class LastfmClient {
   }
 
   private async call<T>(method: string, params: Record<string, string>): Promise<T | null> {
+    if (this.backoff.resting) throw new LastfmUnavailable("Last.fm is being left alone");
+    try {
+      const answer = await this.ask<T>(method, params);
+      this.backoff.worked();
+      return answer;
+    } catch (e) {
+      this.backoff.failed();
+      throw e;
+    }
+  }
+
+  private async ask<T>(method: string, params: Record<string, string>): Promise<T | null> {
     await this.rateLimit();
     const query = new URLSearchParams({
       method,
@@ -129,7 +148,12 @@ export class LastfmClient {
     } catch (e) {
       throw new LastfmUnavailable(`${method} request failed: ${String(e)}`);
     }
-    if (!res.ok) throw new LastfmUnavailable(`${method} returned HTTP ${res.status}`);
+    if (!res.ok) {
+      // Last.fm says why in the body: "Pro Required" is not an outage, and
+      // only the log can tell the owner so.
+      const why = await res.json().then((b) => (b as { message?: string } | null)?.message, () => undefined);
+      throw new LastfmUnavailable(`${method} returned HTTP ${res.status}${why ? `: ${why}` : ""}`);
+    }
     let body: unknown;
     try {
       body = await res.json();

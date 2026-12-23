@@ -119,7 +119,7 @@ describe("the chain", () => {
 
   it("does not call it 'no lyrics' while a source is down", async () => {
     const a = await new LyricChain(lrclib(null), failing, of(null)).find(ours);
-    expect(a).toEqual({ found: null, complete: false });
+    expect(a).toEqual({ found: null, complete: false, mostly: true });
     const b = await new LyricChain(lrclib(null), of(null), of(null)).find(ours);
     expect(b).toEqual({ found: null, complete: true });
   });

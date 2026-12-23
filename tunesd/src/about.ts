@@ -173,7 +173,8 @@ export class AboutService {
     let asked = 0;
     let found = 0;
     for (const t of this.tracks()) {
-      if (asked >= limit) break;
+      // Genius refusing one refuses them all: the rest wait for it to answer.
+      if (asked >= limit || this.client.resting) break;
       if (!this.store.songDue(t.sha)) continue;
       asked++;
       const s = await this.fetchSong(t);
