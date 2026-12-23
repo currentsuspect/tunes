@@ -195,3 +195,81 @@ export function genresFromTags(tags: readonly string[], limit = 3): Genre[] {
     weight: Math.round((g.w / top) * 100) / 100,
   }));
 }
+
+/** Genius's own names for genres, beside the ones in [MAP]. Kept apart so
+ * the genres already worked out from Last.fm's tags do not move. A city or a
+ * style of rapping is still only "Hip-Hop". */
+const GENIUS: Record<string, Entry> = {
+  "atlanta rap": [HIP, "Hip-Hop"],
+  "battle rap": [HIP, "Hip-Hop"],
+  "chicago rap": [HIP, "Hip-Hop"],
+  "detroit rap": [HIP, "Hip-Hop"],
+  "florida rap": [HIP, "Hip-Hop"],
+  "gangsta rap": [HIP, "Hip-Hop"],
+  "hardcore rap": [HIP, "Hip-Hop"],
+  "midwest rap": [HIP, "Hip-Hop"],
+  "new york rap": [HIP, "Hip-Hop"],
+  "pop rap": [HIP, "Hip-Hop"],
+  "southern rap": [HIP, "Hip-Hop"],
+  "texas rap": [HIP, "Hip-Hop"],
+  "alternative rap": [HIP, "Underground"],
+  "conscious rap": [HIP, "Boom Bap"],
+  "east coast rap": [HIP, "Boom Bap"],
+  "jazz rap": [HIP, "Boom Bap"],
+  "dark trap": [HIP, "Trap"],
+  "detroit trap": [HIP, "Trap"],
+  "electronic trap": [HIP, "Trap"],
+  "trap metal": [HIP, "Trap"],
+  "uk rap": [HIP, "UK Rap"],
+  "chipmunk soul": [HIP, "Hip-Hop"],
+  "uk r b": [RNB, "R&B"],
+  motown: [RNB, "Soul"],
+  "soul pop": [RNB, "Soul"],
+  "alternative pop": [POP, "Indie Pop"],
+  "dream pop": [POP, "Indie Pop"],
+  "aussie pop": [POP, "Pop"],
+  "dance pop": [POP, "Pop"],
+  europop: [POP, "Pop"],
+  "french pop": [POP, "Pop"],
+  "funk pop": [POP, "Pop"],
+  electropop: [POP, "Synthpop"],
+  "synth pop": [POP, "Synthpop"],
+  synthwave: [POP, "Synthpop"],
+  dance: [ELEC, "Electronic"],
+  edm: [ELEC, "Electronic"],
+  electroclash: [ELEC, "Electronic"],
+  eurodance: [ELEC, "Electronic"],
+  "nu disco": [ELEC, "Electronic"],
+  vaporwave: [ELEC, "Electronic"],
+  "euro house": [ELEC, "House"],
+  "hard techno": [ELEC, "Techno"],
+  "psychedelic rock": [ROCK, "Rock"],
+};
+
+/**
+ * An artist's genres from their songs' Genius tags, strongest first. Each
+ * song has one vote for each genre it carries, so a ballad on a rap album
+ * does not make a singer of the rapper: a genre needs a third of the songs.
+ * The broad family counts for less than a room inside it, as above.
+ */
+export function genresFromSongs(songs: readonly (readonly string[])[], limit = 3): Genre[] {
+  const votes = new Map<string, { entry: Entry; n: number }>();
+  let said = 0;
+  for (const tags of songs) {
+    const folded = tags.map(foldTag);
+    let entries = folded.map((t) => GENIUS[t] ?? MAP[t]).filter((e): e is Entry => e != null);
+    if (entries.length === 0) entries = folded.map((t) => PLACE[t]).filter((e): e is Entry => e != null).slice(0, 1);
+    if (entries.length === 0) continue;
+    said++;
+    for (const entry of new Map(entries.map((e) => [`${e[0]}|${e[1]}`, e])).values()) {
+      const key = `${entry[0]}|${entry[1]}`;
+      votes.set(key, { entry, n: (votes.get(key)?.n ?? 0) + 1 });
+    }
+  }
+  const scored = [...votes.values()]
+    .filter((v) => v.n * 3 >= said)
+    .map(({ entry: [family, name], n }) => ({ family, name, w: name === "Hip-Hop" || name === family ? n * 0.4 : n }))
+    .sort((a, b) => b.w - a.w || a.name.localeCompare(b.name));
+  const top = scored[0]?.w ?? 1;
+  return scored.slice(0, limit).map((g) => ({ name: g.name, family: g.family, weight: Math.round((g.w / top) * 100) / 100 }));
+}

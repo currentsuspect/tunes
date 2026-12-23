@@ -19,6 +19,7 @@ import {
   type Role,
   type SongAbout,
 } from "./genius.js";
+import { genresFromSongs, type Genre } from "./genres.js";
 import type { Log } from "./logger.js";
 
 /** What the service needs of a library song. */
@@ -31,6 +32,15 @@ export interface AboutTrack {
   releaseId: string | null;
   durationMs: number | null;
 }
+
+/** Songs of an artist asked about before anybody's others are: enough that
+ * one odd song does not decide their genre. */
+const kSongsForGenre = 5;
+
+/** Not an artist, so has no genre. */
+const kNobody = new Set(["unknown artist", "various artists"]);
+
+const act = (t: AboutTrack) => t.primaryArtist || t.artist;
 
 /** How long a page waits on Genius for something not yet asked about. */
 const kOnDemandMs = 8_000;
@@ -165,6 +175,63 @@ export class AboutService {
   }
 
   /**
+   * What the pass asks about, in order: a few songs of every artist first, so
+   * their genres are known early; then the rest; then the songs asked about
+   * before their tags were kept.
+   */
+  private inOrder(): AboutTrack[] {
+    const known = new Map<string, number>();
+    const due: AboutTrack[] = [];
+    const untagged: AboutTrack[] = [];
+    for (const t of this.tracks()) {
+      const s = this.store.song(t.sha);
+      if (s?.tags) known.set(act(t), (known.get(act(t)) ?? 0) + 1);
+      else if (s) untagged.push(t);
+      else if (this.store.songDue(t.sha)) due.push(t);
+    }
+    const first: AboutTrack[] = [];
+    const rest: AboutTrack[] = [];
+    for (const t of due) {
+      const n = known.get(act(t)) ?? 0;
+      (n < kSongsForGenre ? first : rest).push(t);
+      known.set(act(t), n + 1);
+    }
+    return [...first, ...rest, ...untagged];
+  }
+
+  /** A song kept from before its tags were: asked for once more, by its id. */
+  private async withTags(sha: string, kept: SongAbout): Promise<SongAbout | null> {
+    try {
+      const again = await this.client.songById(kept.geniusId);
+      // Gone from Genius: what is kept stays, and is not asked for again.
+      const s = again ?? { ...kept, tags: [] };
+      await this.store.setSong(sha, s);
+      return s;
+    } catch (e) {
+      if (e instanceof GeniusUnavailable) return null;
+      throw e;
+    }
+  }
+
+  /** Every artist's genres, from the songs of theirs held here. */
+  genres(): Map<string, Genre[]> {
+    const songs = new Map<string, string[][]>();
+    for (const t of this.tracks()) {
+      const tags = this.store.song(t.sha)?.tags;
+      if (!tags || act(t) === "" || kNobody.has(act(t).toLowerCase())) continue;
+      const list = songs.get(act(t)) ?? [];
+      list.push(tags);
+      songs.set(act(t), list);
+    }
+    const out = new Map<string, Genre[]>();
+    for (const [name, list] of songs) {
+      const g = genresFromSongs(list);
+      if (g.length > 0) out.set(name, g);
+    }
+    return out;
+  }
+
+  /**
    * The background pass: [limit] songs not yet asked about, one at a time,
    * a pause between each so Genius is asked at a walk. Returns how many were
    * asked and how many Genius knew.
@@ -172,12 +239,12 @@ export class AboutService {
   async pass(limit: number, pauseMs = 3_000): Promise<{ asked: number; found: number }> {
     let asked = 0;
     let found = 0;
-    for (const t of this.tracks()) {
+    for (const t of this.inOrder()) {
       // Genius refusing one refuses them all: the rest wait for it to answer.
       if (asked >= limit || this.client.resting) break;
-      if (!this.store.songDue(t.sha)) continue;
+      const kept = this.store.song(t.sha);
       asked++;
-      const s = await this.fetchSong(t);
+      const s = kept ? await this.withTags(t.sha, kept) : await this.fetchSong(t);
       if (s) {
         found++;
         if (s.album) await this.fetchAlbum(s.album.id);

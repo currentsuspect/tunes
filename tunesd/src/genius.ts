@@ -49,6 +49,9 @@ export interface SongAbout {
   connections: Connection[];
   album: Named | null;
   artist: Named | null;
+  /** Genius's genres and places for the song, its main one first. Absent on
+   * songs asked about before 24 Dec. */
+  tags?: string[];
   fetchedAt: string;
 }
 
@@ -122,6 +125,7 @@ export function songAboutFrom(s: Raw): SongAbout {
     connections,
     album: named(s["album"]),
     artist: named(s["primary_artist"]),
+    tags: names(s["tags"]),
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -186,7 +190,11 @@ export class GeniusAboutClient {
       ),
     );
     if (!hit || typeof hit["id"] !== "number") return null;
-    const got = await this.get(`/songs/${hit["id"]}?text_format=plain`);
+    return this.songById(hit["id"]);
+  }
+
+  async songById(id: number): Promise<SongAbout | null> {
+    const got = await this.get(`/songs/${id}?text_format=plain`);
     const s = got?.["song"] as Raw | undefined;
     return s ? songAboutFrom(s) : null;
   }
