@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tunes/core/data/gets.dart';
 import 'package:tunes/core/net/tunes_client.dart';
@@ -20,6 +22,17 @@ class _Box extends TunesClient {
 
   @override
   Future<List<GetJob>> soulseekJobs({int? days}) async => jobs;
+}
+
+/// Answers only when told to.
+class _SlowBox extends _Box {
+  final asked = <Completer<List<GetJob>>>[];
+
+  @override
+  Future<List<GetJob>> soulseekJobs({int? days}) {
+    asked.add(Completer());
+    return asked.last.future;
+  }
 }
 
 void main() {
@@ -53,6 +66,22 @@ void main() {
     box.jobs = const [];
     await Future<void>.delayed(const Duration(milliseconds: 2100));
     expect(g.jobFor('Skyte', 'In Need')?.state, GetState.failed);
+    g.dispose();
+  });
+
+  test('a slow box is asked once at a time, and a song lands once', () async {
+    final box = _SlowBox();
+    var landed = 0;
+    final g = GetsController(client: box, onLanded: () => landed++);
+    await g.get(null, title: 'In Need', artist: 'Skyte');
+    GetJob at(GetState s) =>
+        GetJob(id: 'old', title: 'In Need', artist: 'Skyte', state: s);
+    await Future<void>.delayed(const Duration(milliseconds: 4300));
+    expect(box.asked, hasLength(1));
+    box.asked.first.complete([at(GetState.done)]);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(g.jobFor('Skyte', 'In Need')?.state, GetState.done);
+    expect(landed, 1);
     g.dispose();
   });
 
