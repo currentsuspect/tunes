@@ -61,6 +61,7 @@ void main() {
   Future<void> pump(
     WidgetTester tester, {
     Future<SearchResults> Function(String)? search,
+    bool offline = false,
   }) async {
     final player = FakeTunePlayer();
     await tester.pumpWidget(
@@ -74,7 +75,7 @@ void main() {
             store: store,
             downloading: const {},
             onDownload: (_) {},
-            offline: false,
+            offline: offline,
             artUrlFor: (s) => 'http://test/art/$s',
             plays: const {'s3': 9, 's2': 2},
             onArtistTap: artistsOpened.add,
@@ -142,6 +143,20 @@ void main() {
     await tester.tap(find.text('Songs 1'));
     await tester.pumpAndSettle();
     expect(find.text('Halo'), findsWidgets);
+  });
+
+  testWidgets('offline, search finds what was kept from streaming', (
+    tester,
+  ) async {
+    final kept = DownloadStore(Directory('${tmp.path}/kept'));
+    store.kept = kept;
+    await tester.runAsync(() async {
+      await store.add('s1', '${tmp.path}/s1');
+      await kept.add('s2', '${tmp.path}/kept/s2');
+    });
+    await pump(tester, offline: true);
+    await type(tester, 'travis');
+    expect(find.text('Songs 2'), findsOneWidget);
   });
 
   testWidgets('a year and a name read as chips, and a chip taps off', (

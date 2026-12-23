@@ -78,8 +78,9 @@ class _MarkPainter extends CustomPainter {
 
 /// The download control's faces in Crayon, on a wobbly drawn circle:
 /// an arrow to fetch, a green ring filling while it arrives, a coloured-in
-/// circle with a tick once it is held, a curl to retry.
-enum CrayonDownloadState { idle, queued, running, held, failed }
+/// circle with a tick once it is held, the same tick in plain pencil for a song
+/// only kept from streaming, a curl to retry.
+enum CrayonDownloadState { idle, queued, running, held, kept, failed }
 
 class CrayonDownloadFace extends StatelessWidget {
   const CrayonDownloadFace({
@@ -174,6 +175,8 @@ class _FacePainter extends CustomPainter {
         );
       case CrayonDownloadState.held:
         canvas.drawPath(_tick40, _stroke(tick, 3.2));
+      case CrayonDownloadState.kept:
+        canvas.drawPath(_tick40, _stroke(ink, 2.6));
       case CrayonDownloadState.failed:
         final curl = _stroke(warn, 2.8);
         canvas.drawArc(

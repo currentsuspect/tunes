@@ -79,7 +79,7 @@ class _LibraryViewState extends State<LibraryView> {
   List<ManifestTrack> get _filtered {
     final f = widget.filter.trim().toLowerCase();
     var base = widget.tracks;
-    if (_onPhone) {
+    if (_onPhone && !widget.offline) {
       base = [
         for (final t in base)
           if (widget.store.pathFor(t.sha) != null) t,
@@ -498,7 +498,7 @@ class _LibraryViewState extends State<LibraryView> {
           title: 'Nothing on ${Device.thisOne} yet',
           body:
               'Tap the arrow beside a song to download it. Downloaded songs '
-              'play with no connection, and are all you see when offline.',
+              'stay here, and play with no connection.',
         );
       }
       return widget.tracks.isEmpty

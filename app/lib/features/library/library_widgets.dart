@@ -45,7 +45,7 @@ class TrackRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final local = store.pathFor(track.sha) != null;
+    final local = store.isHere(track.sha);
     final dimmed = offline && !local;
     return ListenableBuilder(
       listenable: player,
