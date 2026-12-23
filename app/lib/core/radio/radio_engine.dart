@@ -239,14 +239,32 @@ class RadioEngine {
     ManifestTrack? current,
   }) {
     final stretch = session.stretchTurn;
+    final songs = [
+      for (final t in library)
+        if (!isInterlude(t)) t,
+    ];
     var ranked = rank(
-      library: library,
+      library: songs.isEmpty ? library : songs,
       session: session,
       taste: taste,
       current: current,
       stretch: stretch,
     );
     if (ranked.isEmpty) return null;
+    // Two running by one act is a treat, not the habit; three never, while
+    // there is anyone else.
+    if (current != null) {
+      final act = _act(current);
+      final before = _actsBefore(session, current).skip(1).firstOrNull;
+      final run = before == act;
+      if (run || _random.nextDouble() >= session.sameActChance) {
+        final others = [
+          for (final c in ranked)
+            if (_act(c.track) != act) c,
+        ];
+        if (others.isNotEmpty) ranked = others;
+      }
+    }
     session.picked();
     lastStretch = stretch;
 
@@ -269,6 +287,31 @@ class RadioEngine {
     return pool.last.track;
   }
 
+  /// Skits, intros and the like. They belong to their record; out of it they
+  /// stop the music.
+  static bool isInterlude(ManifestTrack t) =>
+      (t.durationMs != null &&
+          t.durationMs! > 0 &&
+          t.durationMs! < _shortestSongMs) ||
+      _skit.hasMatch(t.title);
+
+  static const _shortestSongMs = 75000;
+  static final _skit = RegExp(r'\bskit\b', caseSensitive: false);
+
+  static String _act(ManifestTrack t) =>
+      (t.primaryArtist ?? t.artist).toLowerCase();
+
+  /// The acts heard, newest first, starting with the one on. The session only
+  /// learns of a song when it is over, and the next is chosen before that.
+  static List<String> _actsBefore(
+    RadioSession session,
+    ManifestTrack? current,
+  ) => [
+    if (current != null && session.recentShas.firstOrNull != current.sha)
+      _act(current),
+    for (final a in session.recentArtists) a.toLowerCase(),
+  ];
+
   /// Whether the last pick from [next] was a stretch: the queue can say so.
   bool lastStretch = false;
 
@@ -282,6 +325,12 @@ class RadioEngine {
     bool stretch = false,
   }) {
     final vibe = _vibe(session, taste, current);
+    // The same for every candidate, or every candidate by one act. Worked out
+    // per song they made a pick slow enough to be felt mid-scroll.
+    final top = vibe.values.toList()..sort((a, b) => b.compareTo(a));
+    final norm = top.take(3).fold(0.0, (a, b) => a + b);
+    final tagsByAct = <String, Set<String>>{};
+    final acts = _actsBefore(session, current);
     final out = <ScoredTrack>[];
     for (final t in library) {
       // Never suggest what is playing, and never re-suggest something already
@@ -289,7 +338,17 @@ class RadioEngine {
       if (current != null && t.sha == current.sha) continue;
       if (session.wasSkipped(t.sha)) continue;
 
-      final reasons = _score(t, session, taste, current, vibe, stretch);
+      final reasons = _score(
+        t,
+        session,
+        taste,
+        current,
+        vibe,
+        norm,
+        tagsByAct[t.artistKey] ??= taste.tagsOf(t.artistKey),
+        acts,
+        stretch,
+      );
       final total = reasons.values.fold(0.0, (a, b) => a + b);
       out.add(ScoredTrack(t, total, reasons));
     }
@@ -331,6 +390,9 @@ class RadioEngine {
     TasteSnapshot taste,
     ManifestTrack? current,
     Map<String, double> vibe,
+    double norm,
+    Set<String> tags,
+    List<String> recent,
     bool stretch,
   ) {
     final reasons = <String, double>{};
@@ -338,11 +400,8 @@ class RadioEngine {
     // Fit with the kind of music playing now. Only when both sides have tags:
     // an act nobody has tagged is neither rewarded nor punished, so a young
     // library still works.
-    final tags = taste.tagsOf(candidate.artistKey);
     double? lane;
     if (vibe.isNotEmpty && tags.isNotEmpty) {
-      final top = vibe.values.toList()..sort((a, b) => b.compareTo(a));
-      final norm = top.take(3).fold(0.0, (a, b) => a + b);
       final shared = tags.fold(0.0, (a, t) => a + (vibe[t] ?? 0));
       lane = norm == 0 ? 0.0 : (shared / norm).clamp(0.0, 1.0);
       if (stretch) {
@@ -414,8 +473,11 @@ class RadioEngine {
     if (session.wasRecentlyPlayed(candidate.sha)) {
       reasons['repeat-track'] = -0.80;
     }
-    final act = (candidate.primaryArtist ?? candidate.artist);
-    final recentArtist = session.recentCountFor(act);
+    final al = _act(candidate);
+    final recentArtist = recent
+        .take(session.artistWindow)
+        .where((a) => a == al)
+        .length;
     if (recentArtist > 0) {
       // Grows with each repeat rather than being flat: two in a row is a
       // choice, four in a row is a rut.
@@ -425,16 +487,12 @@ class RadioEngine {
     // here, not in the weights. Newest first: a third consecutive track by
     // one act, or the close of an A-B-A-B alternation, is penalized no
     // matter how strong its local fit.
-    final recent = session.recentArtists;
-    final al = act.toLowerCase();
-    if (recent.length >= 2 &&
-        recent[0].toLowerCase() == al &&
-        recent[1].toLowerCase() == al) {
+    if (recent.length >= 2 && recent[0] == al && recent[1] == al) {
       reasons['run'] = -0.30;
     } else if (recent.length >= 3 &&
-        recent[1].toLowerCase() == al &&
-        recent[0].toLowerCase() == recent[2].toLowerCase() &&
-        recent[0].toLowerCase() != al) {
+        recent[1] == al &&
+        recent[0] == recent[2] &&
+        recent[0] != al) {
       reasons['alternation'] = -0.25;
     }
 

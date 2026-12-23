@@ -929,6 +929,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   ManifestTrack? _radioPrev;
   Duration _radioPrevPos = Duration.zero;
   Duration _radioPrevDur = Duration.zero;
+  int _radioPrevList = 0;
 
   bool _wasOffline = false;
 
@@ -996,6 +997,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _local.addListener(_trackRecents);
     _local.addListener(_feedRadio);
     widget.player.onQueueEnded = _pickRadio;
+    widget.player.onPickDeclined = _onPickDeclined;
+    _radioSettings = _radioSettingsNow;
+    widget.settings.addListener(_onRadioSettings);
     // The desktop's media keys, bar and headphones (Linux only): what the
     // play bar shows, including a song playing on another device.
     // Angel's home screen widgets (Android only).
@@ -1067,8 +1071,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // hook before this one is disposed. Clearing it here left the radio
     // unhooked: every album then ended in silence until the app was restarted
     // (25 Oct). The same guard as accountSync.onChanged above.
+    widget.settings.removeListener(_onRadioSettings);
     if (widget.player.onQueueEnded == _pickRadio) {
       widget.player.onQueueEnded = null;
+      widget.player.onPickDeclined = null;
     }
     widget.history.removeListener(_onHistoryChanged);
     _nav.removeListener(_onNavChanged);
@@ -1427,7 +1433,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
     // Pages already visited were built from the library as it was: offline that
     // is only what is downloaded. Forget them, so the next visit is built fresh.
-    if (_wasOffline != offline) _nav.forgetUnused();
+    if (_wasOffline != offline) {
+      _nav.forgetUnused();
+      // Offline it has to be a song that is on the phone.
+      widget.player.radioChanged();
+    }
     _wasOffline = offline;
   }
 
@@ -1465,11 +1475,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             _radioPrevPos >= dur - const Duration(seconds: 5);
         if (heard) {
           _radioSession.completed(prev);
+        } else if (player.listsPlayed != _radioPrevList) {
+          // Other music was put on. That says nothing against this song.
+          _radioSession.left(prev);
         } else {
           _radioSession.skipped(prev);
         }
       }
       _radioPrev = current;
+      _radioPrevList = player.listsPlayed;
       _radioPrevPos = Duration.zero;
       _radioPrevDur = Duration.zero;
     }
@@ -1482,6 +1496,20 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         _radioPrevDur = Duration(milliseconds: current.durationMs!);
       }
     }
+  }
+
+  void _onPickDeclined(ManifestTrack t) => _radioSession.declined(t.sha);
+
+  /// What shaped the pick waiting at the end of the queue, when it was made.
+  (RadioMode, bool)? _radioSettings;
+
+  (RadioMode, bool) get _radioSettingsNow =>
+      (widget.settings.radioMode, widget.settings.radioAutoplay);
+
+  void _onRadioSettings() {
+    if (_radioSettingsNow == _radioSettings) return;
+    _radioSettings = _radioSettingsNow;
+    widget.player.radioChanged();
   }
 
   /// The player's continuation hook: what follows the track that just ended.

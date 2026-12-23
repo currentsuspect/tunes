@@ -341,6 +341,18 @@ class ConnectPlayer extends TunePlayer {
   set onQueueEnded(Future<ManifestTrack?> Function(ManifestTrack)? v) =>
       local.onQueueEnded = v;
   @override
+  void Function(ManifestTrack track)? get onPickDeclined =>
+      local.onPickDeclined;
+  @override
+  set onPickDeclined(void Function(ManifestTrack track)? v) =>
+      local.onPickDeclined = v;
+  @override
+  ManifestTrack? get radioNext => isRemote ? null : local.radioNext;
+  @override
+  void radioChanged() => local.radioChanged();
+  @override
+  int get listsPlayed => local.listsPlayed;
+  @override
   Future<void> Function()? get onRestored => local.onRestored;
   @override
   set onRestored(Future<void> Function()? v) => local.onRestored = v;
