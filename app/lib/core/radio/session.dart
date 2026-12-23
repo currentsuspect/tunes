@@ -43,6 +43,11 @@ class RadioSession {
   /// means never.
   int stretchEvery = 0;
 
+  /// How often two songs running may be by one act. Left to the scores alone
+  /// it was about one pick in three, because everything that makes a song fit
+  /// (kind, record, act) is truest of the act already on.
+  double sameActChance = 0.15;
+
   int _picks = 0;
 
   /// Whether the pick about to be made is a stretch.
@@ -55,6 +60,7 @@ class RadioSession {
   void useMode(RadioMode mode) {
     reach = mode.reach;
     stretchEvery = mode.stretchEvery;
+    sameActChance = mode.sameActChance;
   }
 
   double get exploration =>
@@ -89,6 +95,14 @@ class RadioSession {
     _exploration = (_exploration - 0.10).clamp(0.0, 1.0);
   }
 
+  /// A pick taken out of the queue before it played: not offered again, but
+  /// no reason to change how far the radio wanders.
+  void declined(String sha) => _skipped.add(sha);
+
+  /// The listener put on other music partway through [track]. It was heard,
+  /// so it is not due again soon, but leaving is not disliking.
+  void left(ManifestTrack track) => _remember(track);
+
   void _remember(ManifestTrack track) {
     _recentShas.insert(0, track.sha);
     if (_recentShas.length > recentWindow) _recentShas.removeLast();
@@ -113,19 +127,25 @@ class RadioSession {
 /// tap each, in the queue, instead of a dial buried on Discover.
 enum RadioMode {
   /// More of what is playing; a stretch now and then.
-  stayClose('Stay close', 0.10, 8),
+  stayClose('Stay close', 0.10, 8, 0.25),
 
   /// Wanders from what is playing, comes back.
-  drift('Drift', 0.30, 5),
+  drift('Drift', 0.30, 5, 0.12),
 
   /// Further out, often: new to you, next door, sometimes a family away.
-  surprise('Surprise me', 0.85, 3);
+  surprise('Surprise me', 0.85, 3, 0.05);
 
-  const RadioMode(this.label, this.reach, this.stretchEvery);
+  const RadioMode(
+    this.label,
+    this.reach,
+    this.stretchEvery,
+    this.sameActChance,
+  );
 
   final String label;
   final double reach;
   final int stretchEvery;
+  final double sameActChance;
 
   static RadioMode? byName(String? n) =>
       values.where((m) => m.name == n).firstOrNull;

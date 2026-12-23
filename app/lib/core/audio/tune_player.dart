@@ -107,6 +107,21 @@ abstract class TunePlayer extends ChangeNotifier {
   /// explicit queue is never reordered -- only continued.
   Future<ManifestTrack?> Function(ManifestTrack lastPlayed)? onQueueEnded;
 
+  /// The song at the end of the queue that [onQueueEnded] chose ahead of time
+  /// and that has not started yet, or null.
+  ManifestTrack? get radioNext => null;
+
+  /// Tells whoever chooses that a song it lined up was taken out unheard.
+  void Function(ManifestTrack track)? onPickDeclined;
+
+  /// Chooses again what follows the queue: how it is chosen has changed (the
+  /// mode, the setting, the connection).
+  void radioChanged() {}
+
+  /// Goes up each time a list is put on, so listeners can tell a skip within
+  /// one from a change of music.
+  int get listsPlayed => 0;
+
   /// Fired after [restoreQueue] loads a queue without playing it.
   ///
   /// The app binds the audio service here: a relaunch that restores paused
@@ -256,6 +271,75 @@ class MediaKitTunePlayer extends TunePlayer {
 
   @override
   bool get goesRound => (_round?.length ?? 0) > 1;
+
+  @override
+  int get listsPlayed => _listsPlayed;
+  int _listsPlayed = 0;
+
+  /// The radio's pick waiting at the end of the queue (see [_lineUp]).
+  ManifestTrack? _lined;
+
+  /// The opening and place [_lineUp] last asked for, so a tick asks once.
+  (int, int)? _linedFor;
+
+  @override
+  ManifestTrack? get radioNext {
+    final l = _lined;
+    return l != null && _index < _queue.length - 1 && _queue.last.sha == l.sha
+        ? l
+        : null;
+  }
+
+  /// What the listener queued: everything to come but the radio's own pick.
+  List<ManifestTrack> get _chosen => radioNext == null
+      ? upcoming
+      : _queue.sublist(_index + 1, _queue.length - 1);
+
+  /// Chooses what follows the last song while it plays, so it is in the queue
+  /// to see, already loading, and starts without a gap.
+  Future<void> _lineUp() async {
+    if (_repeat != PlaybackRepeat.off || _extending || _opening != null) return;
+    if (_index < 0 || _index != _queue.length - 1) return;
+    if (onQueueEnded == null && !goesRound) return;
+    final here = (_openings, _index);
+    if (_linedFor == here) return;
+    _linedFor = here;
+    final seed = _queue[_index];
+    final round = goesRound;
+    final more = round
+        ? anotherRound(_round!, (t) => t.sha == seed.sha, Random())
+        : [?await onQueueEnded?.call(seed)];
+    // Skipped, changed or added to while it was choosing.
+    if (more.isEmpty ||
+        _linedFor != here ||
+        here != (_openings, _index) ||
+        _index != _queue.length - 1 ||
+        _extending ||
+        _repeat != PlaybackRepeat.off) {
+      return;
+    }
+    _lined = round ? null : more.single;
+    _canonical = [..._canonical, ...more];
+    DiagLog.log('radio: lined up ${more.first.title} after ${seed.title}');
+    _reorderFuture([..._queue, ...more]);
+    notifyListeners();
+  }
+
+  /// The pick is being taken back by the player, not refused by the listener.
+  bool _dropping = false;
+
+  void _dropLined() {
+    if (radioNext == null) return;
+    _dropping = true;
+    setUpcoming(_chosen);
+    _dropping = false;
+  }
+
+  @override
+  void radioChanged() {
+    _dropLined();
+    _linedFor = null;
+  }
 
   Future<void> Function()? onFirstPlay;
 
@@ -489,6 +573,8 @@ class MediaKitTunePlayer extends TunePlayer {
     final safeStart = startIndex.clamp(0, tracks.length - 1).toInt();
     _queue = List<ManifestTrack>.of(tracks);
     _round = null;
+    _lined = null;
+    _listsPlayed++;
     _index = safeStart;
     _canonical = List.of(_queue);
     _playing = false;
@@ -536,6 +622,8 @@ class MediaKitTunePlayer extends TunePlayer {
     final safeStart = startIndex.clamp(0, tracks.length - 1).toInt();
     _canonical = List.of(tracks);
     _round = null;
+    _lined = null;
+    _listsPlayed++;
     final shuffled = _shuffle && tracks.length > 1;
     final ordered = shuffled
         ? _shuffledWithStart(tracks, safeStart)
@@ -782,8 +870,13 @@ class MediaKitTunePlayer extends TunePlayer {
       stop();
       return;
     }
-    player.next();
+    _hasLoaded(_index + 1) ? player.next() : playAt(_index + 1);
   }
+
+  /// Whether the decoder already holds the song [_queue] has at [i]. Just
+  /// after a change to what is to come, it may not yet.
+  bool _hasLoaded(int i) =>
+      _opening == null && i < _loaded.length && _loaded[i].sha == _queue[i].sha;
 
   /// The decoder reached the end of the media on its own.
   ///
@@ -797,7 +890,12 @@ class MediaKitTunePlayer extends TunePlayer {
       'hook ${onQueueEnded != null}, held $_heldForNetwork, live ${identical(_liveWrapper, this)}',
     );
     if (_repeat != PlaybackRepeat.off) return;
-    if (_queue.isEmpty || _index < _queue.length - 1) return;
+    if (_queue.isEmpty) return;
+    if (_index < _queue.length - 1) {
+      // It ran out, but a song put in behind it is still on its way there.
+      if (_opening == null && _index == _loaded.length - 1) playAt(_index + 1);
+      return;
+    }
     final seed = current;
     if (seed == null || (onQueueEnded == null && !goesRound)) {
       stop();
@@ -911,10 +1009,7 @@ class MediaKitTunePlayer extends TunePlayer {
     _clearPendingSeek();
     // A change to the queue is still on its way to the decoder, so its entry
     // here is some other song: open the queue at the one that was tapped.
-    final there =
-        _opening == null &&
-        index < _loaded.length &&
-        _loaded[index].sha == _queue[index].sha;
+    final there = _hasLoaded(index);
     _index = index;
     if (there) {
       player.jump(index);
@@ -986,6 +1081,8 @@ class MediaKitTunePlayer extends TunePlayer {
   @override
   void setRepeat(PlaybackRepeat mode) {
     if (_repeat == mode) return;
+    // The radio's pick is not part of what is being repeated.
+    _dropLined();
     _repeat = mode;
     final player = _player;
     if (player != null) _applyPlaylistMode(player);
@@ -1107,6 +1204,12 @@ class MediaKitTunePlayer extends TunePlayer {
   @override
   void setUpcoming(List<ManifestTrack> next) {
     if (_index < 0 || _index >= _queue.length) return;
+    final pick = radioNext;
+    if (pick != null && !next.any((t) => t.sha == pick.sha)) {
+      _lined = null;
+      _linedFor = null;
+      if (!_dropping) onPickDeclined?.call(pick);
+    }
     final queue = [..._queue.take(_index + 1), ...next];
     _canonical = _shuffle
         ? inOrderAfterEdit(_canonical, _queue, queue, _index, (t) => t.sha)
@@ -1115,8 +1218,17 @@ class MediaKitTunePlayer extends TunePlayer {
     notifyListeners();
   }
 
+  // What the listener adds goes ahead of the radio, which chooses again once
+  // the last of it is on.
+  @override
+  void playNext(ManifestTrack track) {
+    _dropLined();
+    super.playNext(track);
+  }
+
   @override
   void addToQueue(ManifestTrack track) {
+    _dropLined();
     super.addToQueue(track);
     // Restoring says nothing to the stored queue; this was the listener.
     if (_queue.length == 1) onQueuePlayed?.call(_queue);
@@ -1273,6 +1385,7 @@ class MediaKitTunePlayer extends TunePlayer {
           _anchor.heard(_heardSha!);
           if (p > const Duration(seconds: 5)) _skipsInRow = 0;
         }
+        if (_playing && p > const Duration(seconds: 1)) unawaited(_lineUp());
         if ((p - _lastNotifiedPosition).abs() >=
             const Duration(milliseconds: 250)) {
           _lastNotifiedPosition = p;

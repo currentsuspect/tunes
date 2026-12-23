@@ -141,6 +141,9 @@ class _QueueSheetState extends State<QueueSheet> {
                             track: _queue[i],
                             isActive: i == _index,
                             played: i < _index,
+                            fromRadio:
+                                i == _queue.length - 1 &&
+                                player.radioNext != null,
                             onPlay: () {
                               player.playAt(i);
                               Navigator.of(context).pop();
@@ -217,6 +220,7 @@ class _QueueRow extends StatelessWidget {
     required this.track,
     required this.isActive,
     required this.played,
+    required this.fromRadio,
     required this.onPlay,
     required this.onRemove,
   });
@@ -225,6 +229,9 @@ class _QueueRow extends StatelessWidget {
   final ManifestTrack track;
   final bool isActive;
   final bool played;
+
+  /// Chosen by the radio, not by the listener.
+  final bool fromRadio;
   final VoidCallback onPlay;
 
   /// Null for what has played or is on: only what is to come can change.
@@ -282,7 +289,9 @@ class _QueueRow extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                             ),
                             Text(
-                              track.artistDisplay,
+                              fromRadio
+                                  ? 'Radio · ${track.artistDisplay}'
+                                  : track.artistDisplay,
                               style: TypeScale.caption,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,

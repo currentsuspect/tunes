@@ -13,9 +13,22 @@ class _Decoder implements Player {
   List<String> playlist = [];
   int at = 0;
   final _playlist = StreamController<Playlist>.broadcast();
+  final _position = StreamController<Duration>.broadcast();
+  final _completed = StreamController<bool>.broadcast();
+
+  /// The last entry finished.
+  void runOut() => _completed.add(true);
+  int opened = 0;
+
+  /// The song on has been going for a little while.
+  void hear() => _position.add(const Duration(seconds: 2));
 
   @override
-  late final PlayerStream stream = _Streams(_playlist.stream);
+  late final PlayerStream stream = _Streams(
+    _playlist.stream,
+    _position.stream,
+    _completed.stream,
+  );
 
   /// The decoder moves on by itself.
   void advance() {
@@ -26,6 +39,7 @@ class _Decoder implements Player {
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     await null;
+    opened++;
     final p = playable as Playlist;
     playlist = [for (final m in p.medias) m.uri];
     at = p.index;
@@ -49,15 +63,15 @@ class _Decoder implements Player {
 }
 
 class _Streams implements PlayerStream {
-  _Streams(this.playlist);
+  _Streams(this.playlist, this.position, this.completed);
   @override
   final Stream<Playlist> playlist;
   @override
   Stream<bool> get playing => const Stream.empty();
   @override
-  Stream<bool> get completed => const Stream.empty();
+  final Stream<bool> completed;
   @override
-  Stream<Duration> get position => const Stream.empty();
+  final Stream<Duration> position;
   @override
   Stream<Duration> get duration => const Stream.empty();
   @override
@@ -262,4 +276,135 @@ void main() {
     expect(decoder.playlist[decoder.at], 'https://x/next');
     agree();
   });
+
+  group('the radio lines up the next song', () {
+    late int asked;
+    setUp(() {
+      asked = 0;
+      player.onQueueEnded = (_) async => _t('radio${asked++}');
+    });
+    Future<void> hear() async {
+      decoder.hear();
+      await settle();
+    }
+
+    test(
+      'while the last one plays, and it follows without reopening',
+      () async {
+        player.playQueue(old, 4);
+        await settle();
+        await hear();
+        expect(asked, 0, reason: 'the queue has a song to come');
+        decoder.advance();
+        await settle();
+        await hear();
+        await hear();
+        expect(asked, 1);
+        expect(player.radioNext?.sha, 'radio0');
+        agree();
+        decoder.advance();
+        await settle();
+        expect(player.current?.sha, 'radio0');
+        expect(player.radioNext, isNull);
+        expect(decoder.opened, 1, reason: 'no reopening, so no gap');
+        await hear();
+        expect(player.radioNext?.sha, 'radio1');
+      },
+    );
+
+    test('what the listener queues goes first', () async {
+      player.playQueue([old.first], 0);
+      await settle();
+      await hear();
+      player.addToQueue(_t('mine'));
+      await settle();
+      expect(shown(), ['old0', 'mine']);
+      await hear();
+      expect(shown(), ['old0', 'mine']);
+      agree();
+    });
+
+    test('taking its pick out asks for another and says which', () async {
+      final refused = <String>[];
+      player.onPickDeclined = (t) => refused.add(t.sha);
+      player.playQueue([old.first], 0);
+      await settle();
+      await hear();
+      player.setUpcoming(const []);
+      await settle();
+      await hear();
+      expect(refused, ['radio0']);
+      expect(player.radioNext?.sha, 'radio1');
+      agree();
+      // A changed setting is not the listener refusing the song.
+      player.radioChanged();
+      await hear();
+      expect(refused, ['radio0']);
+      expect(player.radioNext?.sha, 'radio2');
+    });
+
+    test('with repeat on it stays out', () async {
+      player.playQueue([old.first], 0);
+      await settle();
+      await hear();
+      player.setRepeat(PlaybackRepeat.all);
+      await hear();
+      expect(shown(), ['old0']);
+    });
+
+    test('a pick that comes back after the music changed is dropped', () async {
+      final slow = Completer<ManifestTrack?>();
+      player.onQueueEnded = (_) => slow.future;
+      player.playQueue([old.first], 0);
+      await settle();
+      decoder.hear();
+      await Future<void>.delayed(Duration.zero);
+      player.playQueue(artist, 0);
+      slow.complete(_t('late'));
+      await settle();
+      expect(shown(), isNot(contains('late')));
+      agree();
+    });
+
+    test("an artist's next round is there before the last song ends", () async {
+      player.shufflePlay(artist, goRound: true);
+      await settle();
+      for (var i = 0; i < 5; i++) {
+        decoder.advance();
+        await settle();
+      }
+      await hear();
+      expect(shown().length, 12);
+      expect(asked, 0);
+      agree();
+    });
+  });
+
+  test('a change of music can be told from a skip', () async {
+    player.playQueue(old, 0);
+    await settle();
+    final lists = player.listsPlayed;
+    player.next();
+    player.playNext(_t('next'));
+    await settle();
+    expect(player.listsPlayed, lists);
+    player.playQueue(artist, 0);
+    expect(player.listsPlayed, isNot(lists));
+  });
+
+  for (final (how, go) in [
+    ('Next is pressed', () => player.next()),
+    ('the song ends', () => decoder.runOut()),
+  ]) {
+    test('$how before a queued song has reached the decoder', () async {
+      player.playQueue([old.first], 0);
+      await settle();
+      player.playNext(_t('next'));
+      go();
+      await settle();
+      expect(player.current?.sha, 'next');
+      expect(decoder.playlist[decoder.at], 'https://x/next');
+      agree();
+    });
+  }
 }

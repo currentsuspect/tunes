@@ -315,7 +315,8 @@ void main() {
       final lib = [t('b2', artist: 'B'), t('c1', artist: 'C')];
       final r = engine.rank(
         library: lib,
-        session: sessionOf(['A', 'B', 'A']),
+        // Newest first. A is on now; the session hears of a song when it is over.
+        session: sessionOf(['B', 'A']),
         taste: noTaste,
         current: t('cur', artist: 'A'),
       );
