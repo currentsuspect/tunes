@@ -193,7 +193,7 @@ Future<void> main() async {
   // separate: they are forever and user-managed, this is a cache and the app
   // evicts it. One transfer at a time, behind playback in priority.
   final cacheStore = DownloadStore(Directory('${support.path}/stream-cache'));
-  await cacheStore.load();
+  store.kept = cacheStore;
   final streamCache = StreamCache(cacheStore, maxBytes: settings.cacheBytes);
   await streamCache.load();
   settings.addListener(() {
@@ -593,8 +593,6 @@ Future<void> main() async {
           remoteNow: remoteNow,
           localPlayer: player,
           library: library,
-          cachedPath: (sha) =>
-              streamCache.holds(sha) ? cacheStore.pathFor(sha) : null,
         ),
       ),
     ),
@@ -653,7 +651,6 @@ class TunesApp extends StatefulWidget {
     this.remoteNow,
     this.localPlayer,
     this.library,
-    this.cachedPath,
   });
 
   final TunesClient client;
@@ -681,9 +678,6 @@ class TunesApp extends StatefulWidget {
   final TunePlayer? localPlayer;
   final LibraryIndex? library;
 
-  /// Where a streamed song is kept on this device, or null when it is not.
-  final String? Function(String sha)? cachedPath;
-
   @override
   State<TunesApp> createState() => _TunesAppState();
 }
@@ -710,7 +704,7 @@ class _TunesAppState extends State<TunesApp> {
       store: widget.store,
       artStore: widget.artStore,
       pendingFile: File('${widget.store.dir.path}/downloads-pending.json'),
-      alreadyHere: widget.cachedPath,
+      alreadyHere: (sha) => widget.store.kept?.pathFor(sha),
     )..onSaved = (_) => widget.player.refreshSources();
   }
 
@@ -767,7 +761,6 @@ class _TunesAppState extends State<TunesApp> {
     accountSync: widget.accountSync,
     remoteNow: widget.remoteNow,
     localPlayer: widget.localPlayer,
-    cachedPath: widget.cachedPath,
     library: widget.library,
     client: widget.client,
     grants: widget.grants,
@@ -803,7 +796,6 @@ class AppShell extends StatefulWidget {
     this.remoteNow,
     this.localPlayer,
     this.library,
-    this.cachedPath,
   });
 
   final AccountSync? accountSync;
@@ -814,9 +806,6 @@ class AppShell extends StatefulWidget {
 
   /// Kept up to date with the library so another device's music can be named.
   final LibraryIndex? library;
-
-  /// Where a streamed song is kept on this device, or null when it is not.
-  final String? Function(String sha)? cachedPath;
 
   final TunesClient client;
 
@@ -1541,13 +1530,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final manifest = _manifest;
     if (manifest == null || manifest.tracks.isEmpty) return null;
     final library = widget.reachability.offline
-        ? manifest.tracks
-              .where(
-                (t) =>
-                    widget.store.pathFor(t.sha) != null ||
-                    widget.cachedPath?.call(t.sha) != null,
-              )
-              .toList()
+        ? manifest.tracks.where((t) => widget.store.isHere(t.sha)).toList()
         : manifest.tracks;
     if (library.isEmpty) return null;
     _radioSession.useMode(widget.settings.radioMode);
@@ -2612,8 +2595,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final count = _manifest?.tracks.length ?? 0;
     final tracks = [
       for (final t in _manifest?.tracks ?? const <ManifestTrack>[])
-        if (!widget.reachability.offline || widget.store.pathFor(t.sha) != null)
-          t,
+        if (!widget.reachability.offline || widget.store.isHere(t.sha)) t,
     ];
     final current = _nav.current;
     final playingPage =
@@ -2951,7 +2933,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // below, the lists and search and the pages opened from them, is built from
     // this, so nothing is offered that cannot be played and a search cannot come
     // back empty because the match was a song that was never downloaded.
-    bool held(String sha) => widget.store.pathFor(sha) != null;
+    // What was kept from streaming plays too, so it is offered too.
+    bool held(String sha) => widget.store.isHere(sha);
     final manifest = offline ? _manifest!.onlyHeld(held) : _manifest!;
     final tracks = manifest.tracks;
     List<ManifestTrack> playable(List<ManifestTrack> l) => offline

@@ -278,6 +278,32 @@ void main() {
     expect(find.text('Removed "Song" from this phone'), findsNothing);
   });
 
+  testWidgets('offline, a song kept from streaming says so, and a tap keeps '
+      'it for good', (tester) async {
+    final kept = DownloadStore(Directory('${tmp.path}/kept'));
+    await tester.runAsync(() => kept.add('a', '${tmp.path}/kept/a'));
+    store.kept = kept;
+    var taps = 0;
+    Widget button({required bool offline}) => harness(
+      DownloadButton(
+        sha: 'a',
+        title: 'Song',
+        store: store,
+        offline: offline,
+        onDownload: () => taps += 1,
+      ),
+    );
+    await tester.pumpWidget(button(offline: true));
+    await tester.tap(find.byIcon(Icons.check_circle_outline_rounded));
+    expect(taps, 1);
+
+    // Connected, it is a song like any other that is not downloaded.
+    await tester.pumpWidget(button(offline: false));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_circle_down_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_outline_rounded), findsNothing);
+  });
+
   testWidgets('offline, an idle song cannot be downloaded', (tester) async {
     var taps = 0;
     await tester.pumpWidget(

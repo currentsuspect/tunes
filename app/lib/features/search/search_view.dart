@@ -299,7 +299,11 @@ class _SearchViewState extends State<SearchView> {
     final query = _query;
     final server = _server;
     // Offline, only what is here can play.
-    final only = _onPhone || widget.offline ? widget.store.shas.toSet() : null;
+    final only = widget.offline
+        ? widget.store.shasHere
+        : _onPhone
+        ? widget.store.shas.toSet()
+        : null;
     final playlists = [
       for (final p in _playlists)
         SearchPlaylist(id: p.id, name: p.name, count: p.trackCount),
@@ -399,7 +403,7 @@ class _SearchViewState extends State<SearchView> {
     _onChanged('');
   }
 
-  bool _held(ManifestTrack t) => widget.store.pathFor(t.sha) != null;
+  bool _held(ManifestTrack t) => widget.store.isHere(t.sha);
 
   PlaylistSummary? _summary(int id) {
     for (final p in _playlists) {

@@ -21,6 +21,17 @@ class DownloadStore extends ChangeNotifier {
 
   List<String> get shas => _bySha.keys.toList();
 
+  /// Songs kept from streaming. They play with no connection like the
+  /// downloads here, until the space is wanted for something newer.
+  DownloadStore? kept;
+
+  /// The song's file on this device, downloaded or [kept], or null.
+  String? hereFor(String sha) => pathFor(sha) ?? kept?.pathFor(sha);
+
+  bool isHere(String sha) => hereFor(sha) != null;
+
+  Set<String> get shasHere => {..._bySha.keys, ...?kept?._bySha.keys};
+
   bool get isEmpty => _bySha.isEmpty;
 
   Future<void> load() async {

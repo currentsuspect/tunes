@@ -52,6 +52,11 @@ class StreamCache {
     } catch (_) {
       _touched = {};
     }
+    // The list says what plays with no connection, so nothing stays on it
+    // whose file has gone.
+    for (final sha in store.shas) {
+      if (!holds(sha)) await store.remove(sha);
+    }
     _touched.removeWhere((sha, _) => !store.contains(sha));
   }
 

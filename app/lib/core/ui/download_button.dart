@@ -18,12 +18,14 @@ import 'crayon_marks.dart';
 /// track-list rows watched the manager, which is why only they ever showed
 /// progress.
 ///
-/// Five states, each its own shape so they read at a glance, and each change a
+/// Six states, each its own shape so they read at a glance, and each change a
 /// short settled fade rather than a swap:
 ///  - idle: an outlined arrow
 ///  - queued: the arrow, pulsing, waiting its turn
 ///  - running: a ring that fills as bytes arrive (turning if the size is unknown)
 ///  - held: a green tick, popped in; tap to remove, with Undo
+///  - kept: a plain outlined tick, only with no connection: it was streamed,
+///    so it plays, but it can make way for something newer; tap to keep it
 ///  - failed: a retry in the warning colour
 class DownloadButton extends StatelessWidget {
   const DownloadButton({
@@ -127,6 +129,17 @@ class DownloadButton extends StatelessWidget {
           );
           label = 'Waiting to download. Tap to cancel.';
           onTap = manager == null ? null : () => manager.cancel(sha);
+        } else if (offline && store.isHere(sha)) {
+          face = crayon
+              ? drawn(CrayonDownloadState.kept, 'kept')
+              : Icon(
+                  Icons.check_circle_outline_rounded,
+                  key: const ValueKey('kept'),
+                  size: 22,
+                  color: Tones.textMuted,
+                );
+          label = 'Plays offline for now. Tap to keep it.';
+          onTap = onDownload;
         } else {
           face = crayon
               ? drawn(CrayonDownloadState.idle, 'idle')

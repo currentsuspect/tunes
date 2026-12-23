@@ -75,6 +75,16 @@ void main() {
       expect(File('${tempDir.path}/cache/${'a' * 64}').existsSync(), isFalse);
     });
 
+    test('a song whose file has gone is off the list after a start', () async {
+      await cacheStore.add('g' * 64, '${tempDir.path}/cache/gone');
+      final f = File(cacheStore.newPathFor('h' * 64));
+      await f.create(recursive: true);
+      await cacheStore.add('h' * 64, f.path);
+      final again = DownloadStore(cacheStore.dir);
+      await StreamCache(again).load();
+      expect(again.shas, ['h' * 64]);
+    });
+
     test('a hit refreshes recency and survives the next sweep', () async {
       final small = StreamCache(cacheStore, maxBytes: 250);
       await small.load();

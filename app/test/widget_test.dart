@@ -571,7 +571,6 @@ void main() {
     _FakeClient client,
     FakeTunePlayer player, {
     Reachability? reachability,
-    String? Function(String sha)? cachedPath,
   }) async {
     history = PlayHistory(db, player);
     // Un-enrolled, which is what these tests want: the library UI must render
@@ -598,7 +597,6 @@ void main() {
         history: history,
         likes: likes,
         playlists: playlists,
-        cachedPath: cachedPath,
       ),
     );
     await tester.pumpAndSettle();
@@ -2668,28 +2666,39 @@ void main() {
     expect((await player.onQueueEnded!(player.current!))?.title, 'Nightdrive');
   });
 
-  testWidgets('offline radio also plays what was kept from streaming', (
+  testWidgets('offline, what was kept from streaming is listed and plays', (
     tester,
   ) async {
     final reach = Reachability();
     final player = FakeTunePlayer();
-    await tester.runAsync(
-      () => store.add('a' * 64, '${tempDir.path}/bassline'),
-    );
+    final kept = DownloadStore(Directory('${tempDir.path}/kept'));
+    store.kept = kept;
+    await tester.runAsync(() async {
+      await store.add('a' * 64, '${tempDir.path}/bassline');
+      await kept.add('b' * 64, '${tempDir.path}/kept/b');
+    });
     await pumpApp(
       tester,
       _FakeClient(() async => _manifestOf(_library())),
       player,
       reachability: reach,
-      cachedPath: (sha) => sha == 'b' * 64 ? '${tempDir.path}/kept' : null,
     );
     await goToLibrary(tester);
     reach.setOffline(true);
     await tester.pumpAndSettle();
 
+    // Told apart: one stays, the other can make way.
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_outline_rounded), findsOneWidget);
     await tester.tap(find.text('Bassline'));
     await tester.pumpAndSettle();
     expect((await player.onQueueEnded!(player.current!))?.title, 'Nightdrive');
+
+    await tester.ensureVisible(find.text('Nightdrive').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nightdrive').last);
+    await tester.pumpAndSettle();
+    expect(player.current?.title, 'Nightdrive');
   });
 
   testWidgets('offline radio ends the queue when nothing else is downloaded', (
